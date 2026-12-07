@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Мой лаунчер</string>
+    <string name="search_hint">Поиск приложений</string>
+    <string name="open_drawer">Все приложения</string>
+    <string name="add_to_home">Добавить на рабочий стол</string>
+    <string name="remove_from_home">Убрать с рабочего стола</string>
+    <string name="app_info">О приложении</string>
+    <string name="uninstall">Удалить</string>
+    <string name="added_to_home">Добавлено на рабочий стол</string>
+    <string name="cannot_open">Не удалось открыть приложение</string>
+</resources>
