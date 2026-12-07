@@ -14,7 +14,30 @@
     <string name="already_added">Уже добавлено</string>
     <string name="dock_full">Док заполнен: максимум 4 приложения</string>
     <string name="cannot_open">Не удалось открыть</string>
-    <string name="empty_hint">Смахните вверх, чтобы открыть все приложения.\nДолгое нажатие на значок — добавить на рабочий стол или в док.</string>
+    <string name="empty_hint">Смахните вверх, чтобы открыть все приложения.\nДолгое нажатие на значок — добавить на рабочий стол или в док.\nСмахните вправо — виджеты, значок шестерёнки — настройки.</string>
     <string name="battery">🔋 %1$d%%</string>
     <string name="battery_charging">⚡ %1$d%%</string>
+
+    <string name="settings">Настройки лаунчера</string>
+    <string name="set_wallpaper">Сменить обои</string>
+    <string name="add_widget">Добавить виджет</string>
+    <string name="add_widget_btn">+ Добавить виджет</string>
+    <string name="remove_widget">Убрать виджет</string>
+    <string name="set_icon_size">Размер иконок: %1$s</string>
+    <string name="set_labels">Подписи иконок: %1$s</string>
+    <string name="set_columns">Столбцов на рабочем столе: %1$d</string>
+    <string name="set_text_color">Цвет текста: %1$s</string>
+    <string name="set_header">Часы и батарея: %1$s</string>
+    <string name="size_small">маленький</string>
+    <string name="size_medium">средний</string>
+    <string name="size_large">большой</string>
+    <string name="on">вкл</string>
+    <string name="off">выкл</string>
+    <string name="color_white">белый</string>
+    <string name="color_dark">тёмный</string>
+    <string name="no_widgets">Виджеты не найдены</string>
+    <string name="widget_failed">Не удалось добавить виджет</string>
+    <string name="wallpaper_setting">Устанавливаю обои…</string>
+    <string name="wallpaper_done">Обои установлены</string>
+    <string name="wallpaper_failed">Не удалось установить обои</string>
 </resources>

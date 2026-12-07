@@ -1,7 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- Android 11+: без этого блока PackageManager не покажет чужие приложения -->
+    <!-- Смена обоев из галереи -->
+    <uses-permission android:name="android.permission.SET_WALLPAPER" />
+    <!-- Чтобы видеть виджеты всех установленных приложений (Android 11+) -->
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
+
     <queries>
         <intent>
             <action android:name="android.intent.action.MAIN" />
@@ -29,11 +33,6 @@
         android:label="@string/app_name"
         android:theme="@style/Theme.Launcher">
 
-        <!--
-            singleTask + пустой taskAffinity + clearTaskOnLaunch: так настроены
-            стандартные лаунчеры. Нажатие "Домой" возвращает в эту же Activity
-            (приходит в onNewIntent), а не создаёт новую.
-        -->
         <activity
             android:name=".MainActivity"
             android:clearTaskOnLaunch="true"
@@ -45,14 +44,12 @@
             android:taskAffinity=""
             android:windowSoftInputMode="adjustPan">
 
-            <!-- Главный экран (кнопка "Домой") -->
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.HOME" />
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
 
-            <!-- Чтобы можно было запустить и как обычное приложение -->
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />

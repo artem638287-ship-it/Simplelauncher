@@ -1,0 +1,31 @@
+package com.example.simplelauncher
+
+import android.content.SharedPreferences
+import android.graphics.Color
+
+/** Настройки внешнего вида. Хранятся в SharedPreferences. */
+class LauncherConfig(private val prefs: SharedPreferences) {
+
+    var iconSizeDp: Int
+        get() = prefs.getInt("icon_size", 48)
+        set(value) = prefs.edit().putInt("icon_size", value).apply()
+
+    var showLabels: Boolean
+        get() = prefs.getBoolean("show_labels", true)
+        set(value) = prefs.edit().putBoolean("show_labels", value).apply()
+
+    var columns: Int
+        get() = prefs.getInt("columns", 4)
+        set(value) = prefs.edit().putInt("columns", value).apply()
+
+    var darkText: Boolean
+        get() = prefs.getBoolean("dark_text", false)
+        set(value) = prefs.edit().putBoolean("dark_text", value).apply()
+
+    var showHeader: Boolean
+        get() = prefs.getBoolean("show_header", true)
+        set(value) = prefs.edit().putBoolean("show_header", value).apply()
+
+    val textColor: Int
+        get() = if (darkText) 0xFF1A1A1A.toInt() else Color.WHITE
+}

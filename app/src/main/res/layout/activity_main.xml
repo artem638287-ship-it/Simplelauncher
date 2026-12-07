@@ -11,76 +11,82 @@
         android:fitsSystemWindows="true"
         android:orientation="vertical">
 
-        <!-- Виджеты: время, дата, батарея -->
-        <LinearLayout
+        <FrameLayout
             android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:gravity="center_horizontal"
-            android:orientation="vertical"
-            android:paddingTop="16dp"
-            android:paddingBottom="4dp">
+            android:layout_height="wrap_content">
 
-            <TextClock
-                android:id="@+id/clock"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:fontFamily="sans-serif-light"
-                android:format12Hour="h:mm"
-                android:format24Hour="HH:mm"
-                android:includeFontPadding="false"
-                android:shadowColor="#80000000"
-                android:shadowDx="1"
-                android:shadowDy="1"
-                android:shadowRadius="4"
-                android:textColor="#FFFFFF"
-                android:textSize="56sp" />
-
-            <TextClock
-                android:id="@+id/date"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:format12Hour="EEEE, d MMMM"
-                android:format24Hour="EEEE, d MMMM"
-                android:shadowColor="#80000000"
-                android:shadowDx="1"
-                android:shadowDy="1"
-                android:shadowRadius="3"
-                android:textColor="#FFFFFF"
-                android:textSize="16sp" />
-
+            <!-- Виджеты: время, дата, батарея -->
             <LinearLayout
-                android:layout_width="wrap_content"
+                android:id="@+id/header"
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="12dp"
-                android:gravity="center_vertical"
-                android:orientation="horizontal">
+                android:gravity="center_horizontal"
+                android:orientation="vertical"
+                android:paddingTop="16dp"
+                android:paddingBottom="4dp">
 
-                <TextView
-                    android:id="@+id/batteryText"
+                <TextClock
+                    android:id="@+id/clock"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:shadowColor="#80000000"
-                    android:shadowDx="1"
-                    android:shadowDy="1"
-                    android:shadowRadius="3"
+                    android:fontFamily="sans-serif-light"
+                    android:format12Hour="h:mm"
+                    android:format24Hour="HH:mm"
+                    android:includeFontPadding="false"
                     android:textColor="#FFFFFF"
-                    android:textSize="14sp" />
+                    android:textSize="56sp" />
 
-                <ProgressBar
-                    android:id="@+id/batteryBar"
-                    style="?android:attr/progressBarStyleHorizontal"
-                    android:layout_width="80dp"
-                    android:layout_height="6dp"
-                    android:layout_marginStart="10dp"
-                    android:max="100"
-                    android:maxHeight="6dp"
-                    android:minHeight="6dp"
-                    android:progressBackgroundTint="#33FFFFFF"
-                    android:progressTint="#FFFFFF" />
+                <TextClock
+                    android:id="@+id/date"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:format12Hour="EEEE, d MMMM"
+                    android:format24Hour="EEEE, d MMMM"
+                    android:textColor="#FFFFFF"
+                    android:textSize="16sp" />
+
+                <LinearLayout
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:id="@+id/batteryText"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:textColor="#FFFFFF"
+                        android:textSize="14sp" />
+
+                    <ProgressBar
+                        android:id="@+id/batteryBar"
+                        style="?android:attr/progressBarStyleHorizontal"
+                        android:layout_width="80dp"
+                        android:layout_height="6dp"
+                        android:layout_marginStart="10dp"
+                        android:max="100"
+                        android:maxHeight="6dp"
+                        android:minHeight="6dp"
+                        android:progressBackgroundTint="#33FFFFFF"
+                        android:progressTint="#FFFFFF" />
+                </LinearLayout>
             </LinearLayout>
-        </LinearLayout>
 
-        <!-- Страницы рабочего стола -->
+            <!-- Кнопка настроек -->
+            <ImageButton
+                android:id="@+id/settingsBtn"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:layout_gravity="top|end"
+                android:background="@android:color/transparent"
+                android:contentDescription="@string/settings"
+                android:padding="12dp"
+                android:scaleType="centerInside"
+                android:src="@android:drawable/ic_menu_preferences" />
+        </FrameLayout>
+
+        <!-- Страницы: 0 — виджеты, дальше — иконки -->
         <FrameLayout
             android:layout_width="match_parent"
             android:layout_height="0dp"
@@ -103,7 +109,6 @@
                 android:textSize="14sp" />
         </FrameLayout>
 
-        <!-- Индикатор страниц -->
         <TextView
             android:id="@+id/dots"
             android:layout_width="match_parent"
