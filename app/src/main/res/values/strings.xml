@@ -3,10 +3,18 @@
     <string name="app_name">Мой лаунчер</string>
     <string name="search_hint">Поиск приложений</string>
     <string name="open_drawer">Все приложения</string>
-    <string name="add_to_home">Добавить на рабочий стол</string>
+    <string name="add_to_home">На рабочий стол</string>
     <string name="remove_from_home">Убрать с рабочего стола</string>
+    <string name="add_to_dock">В док</string>
+    <string name="remove_from_dock">Убрать из дока</string>
     <string name="app_info">О приложении</string>
     <string name="uninstall">Удалить</string>
     <string name="added_to_home">Добавлено на рабочий стол</string>
-    <string name="cannot_open">Не удалось открыть приложение</string>
+    <string name="added_to_dock">Добавлено в док</string>
+    <string name="already_added">Уже добавлено</string>
+    <string name="dock_full">Док заполнен: максимум 4 приложения</string>
+    <string name="cannot_open">Не удалось открыть</string>
+    <string name="empty_hint">Смахните вверх, чтобы открыть все приложения.\nДолгое нажатие на значок — добавить на рабочий стол или в док.</string>
+    <string name="battery">🔋 %1$d%%</string>
+    <string name="battery_charging">⚡ %1$d%%</string>
 </resources>
