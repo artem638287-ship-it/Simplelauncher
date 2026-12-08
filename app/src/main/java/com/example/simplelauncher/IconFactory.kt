@@ -1,5 +1,5 @@
 package com.example.simplelauncher
-mport android.graphics.drawable.AdaptiveIconDrawable
+
 import android.graphics.AdaptiveIconDrawable
 import android.graphics.Bitmap
 import android.graphics.BitmapShader
