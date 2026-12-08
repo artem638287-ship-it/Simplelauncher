@@ -40,19 +40,25 @@ class LaunchAnimator(
         render(0f, 1f)
         overlay.visibility = View.VISIBLE
 
-        var launched = false
+        var cancelled = false
         val anim = ValueAnimator.ofFloat(0f, 1f)
-        anim.duration = 440
+        anim.duration = 420
         // Быстрый старт и мягкая остановка, как у системных анимаций
         anim.interpolator = PathInterpolator(0.05f, 0.7f, 0.1f, 1f)
         anim.addUpdateListener {
             val t = it.animatedValue as Float
             render(t, (1f - t * 2.2f).coerceAtLeast(0f))
-            if (!launched && it.animatedFraction >= 0.3f) {
-                launched = true
-                onReady()
-            }
         }
+        anim.addListener(object : AnimatorListenerAdapter() {
+            override fun onAnimationCancel(animation: Animator) {
+                cancelled = true
+            }
+
+            override fun onAnimationEnd(animation: Animator) {
+                // Сначала до конца проигрывается анимация, и только потом стартует приложение
+                if (!cancelled) onReady()
+            }
+        })
         animator = anim
         anim.start()
     }

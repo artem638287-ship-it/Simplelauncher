@@ -16,7 +16,6 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content">
 
-            <!-- Часы, дата, батарея -->
             <LinearLayout
                 android:id="@+id/header"
                 android:layout_width="match_parent"
@@ -79,7 +78,6 @@
                 </LinearLayout>
             </LinearLayout>
 
-            <!-- Верхняя панель редактора: "+" и "Готово" -->
             <LinearLayout
                 android:id="@+id/editTopBar"
                 android:layout_width="match_parent"
@@ -125,7 +123,6 @@
             </LinearLayout>
         </FrameLayout>
 
-        <!-- Страницы: 0 — виджеты, дальше — иконки -->
         <FrameLayout
             android:layout_width="match_parent"
             android:layout_height="0dp"
@@ -149,7 +146,6 @@
                 android:visibility="gone" />
         </FrameLayout>
 
-        <!-- Точки страниц -->
         <LinearLayout
             android:id="@+id/dotsBar"
             android:layout_width="wrap_content"
@@ -164,7 +160,6 @@
             android:paddingEnd="8dp"
             android:paddingBottom="7dp" />
 
-        <!-- Док -->
         <LinearLayout
             android:id="@+id/dock"
             android:layout_width="match_parent"
@@ -267,6 +262,43 @@
                         android:textSize="13sp" />
                 </LinearLayout>
             </LinearLayout>
+
+            <!-- Настройки выбранных часов -->
+            <HorizontalScrollView
+                android:id="@+id/clockRow"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:overScrollMode="never"
+                android:scrollbars="none"
+                android:visibility="gone">
+
+                <LinearLayout
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:id="@+id/chipClockStyle"
+                        style="@style/Chip"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginEnd="8dp" />
+
+                    <TextView
+                        android:id="@+id/chipClockFont"
+                        style="@style/Chip"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginEnd="8dp" />
+
+                    <TextView
+                        android:id="@+id/chipClockColor"
+                        style="@style/Chip"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content" />
+                </LinearLayout>
+            </HorizontalScrollView>
 
             <HorizontalScrollView
                 android:layout_width="match_parent"
@@ -398,58 +430,50 @@
                     android:visibility="gone" />
             </FrameLayout>
         </LinearLayout>
+    </FrameLayout>
 
-        <!-- Открытая категория -->
+    <!-- ===== Открытая папка: прозрачный слой, обои видны ===== -->
+    <FrameLayout
+        android:id="@+id/folderLayer"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="@android:color/transparent"
+        android:clickable="true"
+        android:focusable="true"
+        android:visibility="gone">
+
         <LinearLayout
-            android:id="@+id/categoryPanel"
-            android:layout_width="match_parent"
-            android:layout_height="match_parent"
-            android:background="#B3000000"
-            android:clickable="true"
-            android:focusable="true"
-            android:orientation="vertical"
-            android:visibility="gone">
+            android:id="@+id/folderPanel"
+            android:layout_width="300dp"
+            android:layout_height="300dp"
+            android:layout_gravity="center"
+            android:background="@drawable/bg_glass_panel"
+            android:orientation="vertical">
 
-            <LinearLayout
+            <EditText
+                android:id="@+id/folderTitle"
                 android:layout_width="match_parent"
-                android:layout_height="56dp"
-                android:gravity="center_vertical"
-                android:orientation="horizontal"
-                android:paddingStart="8dp"
-                android:paddingEnd="16dp">
-
-                <ImageButton
-                    android:id="@+id/categoryBack"
-                    android:layout_width="44dp"
-                    android:layout_height="44dp"
-                    android:background="@drawable/bg_glass_circle"
-                    android:contentDescription="@null"
-                    android:padding="10dp"
-                    android:scaleType="centerInside"
-                    android:src="@drawable/ic_back" />
-
-                <TextView
-                    android:id="@+id/categoryTitle"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginStart="14dp"
-                    android:fontFamily="sans-serif-medium"
-                    android:textColor="#FFFFFF"
-                    android:textSize="22sp"
-                    android:textStyle="bold" />
-            </LinearLayout>
+                android:layout_height="52dp"
+                android:background="@null"
+                android:gravity="center"
+                android:imeOptions="actionDone"
+                android:inputType="textCapSentences"
+                android:maxLines="1"
+                android:textColor="#FFFFFF"
+                android:textSize="20sp"
+                android:textStyle="bold" />
 
             <androidx.recyclerview.widget.RecyclerView
-                android:id="@+id/categoryApps"
+                android:id="@+id/folderGrid"
                 android:layout_width="match_parent"
                 android:layout_height="0dp"
                 android:layout_weight="1"
                 android:clipToPadding="false"
-                android:padding="12dp" />
+                android:padding="10dp" />
         </LinearLayout>
     </FrameLayout>
 
-    <!-- ===== Шторка со списком (выбор виджета) ===== -->
+    <!-- ===== Галерея виджетов ===== -->
     <FrameLayout
         android:id="@+id/sheetLayer"
         android:layout_width="match_parent"
@@ -479,36 +503,44 @@
                 android:clickable="true"
                 android:focusable="true"
                 android:orientation="vertical"
-                android:padding="16dp">
+                android:padding="12dp">
 
                 <TextView
                     android:id="@+id/sheetTitle"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginStart="12dp"
-                    android:layout_marginBottom="8dp"
+                    android:layout_marginStart="8dp"
+                    android:layout_marginBottom="4dp"
                     android:fontFamily="sans-serif-medium"
                     android:textColor="#FFFFFF"
                     android:textSize="20sp"
                     android:textStyle="bold" />
 
-                <ScrollView
-                    android:id="@+id/sheetScroll"
+                <androidx.recyclerview.widget.RecyclerView
+                    android:id="@+id/sheetGrid"
                     android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:overScrollMode="never">
-
-                    <LinearLayout
-                        android:id="@+id/sheetList"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:orientation="vertical" />
-                </ScrollView>
+                    android:layout_height="400dp"
+                    android:clipToPadding="false" />
             </LinearLayout>
         </FrameLayout>
     </FrameLayout>
 
-    <!-- ===== Меню приложения (как на iPhone) ===== -->
+    <!-- ===== Перетаскиваемый объект ===== -->
+    <FrameLayout
+        android:id="@+id/dragLayer"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:visibility="gone">
+
+        <ImageView
+            android:id="@+id/dragGhost"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:contentDescription="@null"
+            android:elevation="16dp" />
+    </FrameLayout>
+
+    <!-- ===== Меню приложения ===== -->
     <FrameLayout
         android:id="@+id/menuLayer"
         android:layout_width="match_parent"

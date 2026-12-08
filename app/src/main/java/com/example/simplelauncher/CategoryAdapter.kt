@@ -11,7 +11,7 @@ class CategoryItem(val category: AppCategory, val title: String, val apps: List<
 
 /** Карточки категорий библиотеки приложений: 4 мини-иконки + название. */
 class CategoryAdapter(
-    private val onOpen: (CategoryItem) -> Unit,
+    private val onOpen: (CategoryItem, View) -> Unit,
     private val onLaunch: (AppInfo, View) -> Unit,
     private val onLongClick: (AppInfo, View) -> Unit
 ) : RecyclerView.Adapter<CategoryAdapter.VH>() {
@@ -38,7 +38,7 @@ class CategoryAdapter(
     override fun onBindViewHolder(holder: VH, position: Int) {
         val item = items[position]
         holder.title.text = item.title
-        holder.card.setOnClickListener { onOpen(item) }
+        holder.card.setOnClickListener { onOpen(item, holder.card) }
         for (i in 0 until 4) {
             val slot = holder.slots[i]
             val app = item.apps.getOrNull(i)

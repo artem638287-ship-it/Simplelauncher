@@ -2,6 +2,7 @@ package com.example.simplelauncher
 
 import android.graphics.Color
 import android.graphics.Outline
+import android.graphics.drawable.Drawable
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewOutlineProvider
@@ -45,7 +46,7 @@ class AppContextMenu(
         }
     }
 
-    fun show(app: AppInfo, anchor: View, actions: List<MenuAction>) {
+    fun show(drawable: Drawable, anchor: View, actions: List<MenuAction>) {
         cancelAnimations()
         buildRows(actions)
 
@@ -62,7 +63,7 @@ class AppContextMenu(
         val ph = parent.height
 
         // Приподнятая иконка стоит ровно на месте оригинала
-        lifted.setImageDrawable(app.icon)
+        lifted.setImageDrawable(drawable)
         val lp = lifted.layoutParams as FrameLayout.LayoutParams
         lp.width = aw
         lp.height = ah

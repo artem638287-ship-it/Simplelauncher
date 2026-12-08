@@ -16,7 +16,14 @@ import android.content.IntentFilter
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.content.pm.ResolveInfo
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Outline
+import android.graphics.PointF
+import android.graphics.RectF
 import android.graphics.drawable.BitmapDrawable
+import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.Drawable
 import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
@@ -29,16 +36,17 @@ import android.provider.Settings
 import android.text.Editable
 import android.text.TextWatcher
 import android.view.GestureDetector
-import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
+import android.view.ViewOutlineProvider
 import android.view.animation.DecelerateInterpolator
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
@@ -50,16 +58,29 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import kotlin.math.abs
+import kotlin.math.ceil
+import kotlin.math.floor
+import kotlin.math.max
 import kotlin.math.min
 
 class MainActivity : Activity() {
 
+    private enum class Touch { NONE, PENDING, DRAG, RESIZE }
+
+    private class DropTarget(
+        val page: Int,
+        val col: Int,
+        val row: Int,
+        val merge: HomeItem?,
+        val valid: Boolean
+    )
+
     private lateinit var prefs: SharedPreferences
     private lateinit var config: LauncherConfig
+    private lateinit var store: HomeStore
     private lateinit var widgetManager: AppWidgetManager
     private lateinit var widgetHost: AppWidgetHost
 
-    // Рабочий стол
     private lateinit var root: FrameLayout
     private lateinit var home: View
     private lateinit var header: View
@@ -72,33 +93,35 @@ class MainActivity : Activity() {
     private lateinit var emptyHint: TextView
     private lateinit var dock: View
 
-    // Редактор
     private lateinit var editTopBar: View
     private lateinit var editPanel: View
+    private lateinit var clockRow: View
     private lateinit var chipLabels: TextView
     private lateinit var chipHeader: TextView
     private lateinit var chipText: TextView
     private lateinit var chipSize: TextView
     private lateinit var chipGrid: TextView
+    private lateinit var chipClockStyle: TextView
+    private lateinit var chipClockFont: TextView
+    private lateinit var chipClockColor: TextView
 
-    // Библиотека приложений
     private lateinit var drawer: View
     private lateinit var search: EditText
     private lateinit var categoryGrid: RecyclerView
     private lateinit var searchGrid: RecyclerView
     private lateinit var noResults: View
-    private lateinit var categoryPanel: View
-    private lateinit var categoryTitle: TextView
-    private lateinit var categoryApps: RecyclerView
 
-    private lateinit var pagesAdapter: PagesAdapter
+    private lateinit var dragLayer: View
+    private lateinit var dragGhost: ImageView
+
+    private lateinit var homeAdapter: HomePagerAdapter
     private lateinit var dockAdapter: AppAdapter
     private lateinit var categoryAdapter: CategoryAdapter
     private lateinit var searchAdapter: AppAdapter
-    private lateinit var categoryAppsAdapter: AppAdapter
 
     private lateinit var contextMenu: AppContextMenu
-    private lateinit var sheet: ListSheet
+    private lateinit var widgetSheet: WidgetSheet
+    private lateinit var folderPopup: FolderPopup
     private lateinit var launchAnimator: LaunchAnimator
     private lateinit var gestures: GestureDetector
 
@@ -109,27 +132,52 @@ class MainActivity : Activity() {
     private val reloadRunnable = Runnable { loadApps() }
 
     private var allApps: List<AppInfo> = emptyList()
-    private var desktopEmpty = true
+    private var appMap: Map<ComponentName, AppInfo> = emptyMap()
+    private var selectedItem: HomeItem? = null
+    private var openHomeFolder: HomeItem? = null
     private var pendingWidgetId = -1
+
     private var editMode = false
     private var libraryOpen = false
     private var menuOpen = false
     private var sheetOpen = false
+    private var folderOpen = false
     private var blurSupported = false
     private var currentBlur = 0
     private var blurAnimator: ValueAnimator? = null
     private var packageReceiverRegistered = false
     private var batteryReceiverRegistered = false
+
     private var touchSlop = 0
     private var downX = 0f
     private var downY = 0f
 
+    // Состояние жестов в режиме редактирования
+    private var touch = Touch.NONE
+    private var touchItem: HomeItem? = null
+    private var touchBadgeHit = false
+    private var resizeCorner = -1
+    private var downRawX = 0f
+    private var downRawY = 0f
+    private var lastRawX = 0f
+    private var lastRawY = 0f
+    private var dragItem: HomeItem? = null
+    private var dragTarget: DropTarget? = null
+    private var dragOffX = 0f
+    private var dragOffY = 0f
+    private var dragOrigX = 0f
+    private var dragOrigY = 0f
+    private var edgeDir = 0
+
+    private val pageBinder = object : PageBinder {
+        override fun pageCount(): Int = store.pageCount() + (if (editMode) 1 else 0)
+        override fun bindPage(page: Int, view: HomePageView) = bindHomePage(page, view)
+    }
+
     private val packageReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            // Сбрасываем кэш иконок только у изменившегося приложения
             val pkg = intent.data?.schemeSpecificPart
             if (pkg != null) iconCache.keys.removeAll { it.packageName == pkg }
-            // Несколько событий подряд (установка) собираем в одну перезагрузку
             mainHandler.removeCallbacks(reloadRunnable)
             mainHandler.postDelayed(reloadRunnable, 400)
         }
@@ -145,13 +193,26 @@ class MainActivity : Activity() {
         override fun onPageSelected(position: Int) {
             updateDots(position)
             updateHint(position)
+            val sel = selectedItem
+            if (sel != null && sel.page != position) selectItem(null)
+            if (touch == Touch.DRAG) updateDrag(lastRawX, lastRawY)
         }
     }
 
     // Долгое нажатие (~1 с) на пустом месте открывает редактор
     private val editRunnable = Runnable {
-        if (!editMode && !libraryOpen && !menuOpen && !sheetOpen && !launchAnimator.isShowing) {
-            enterEditMode()
+        if (!editMode && !libraryOpen && !menuOpen && !sheetOpen && !folderOpen &&
+            !launchAnimator.isShowing
+        ) enterEditMode()
+    }
+
+    // Перелистывание страницы, пока объект удерживают у края экрана
+    private val edgeRunnable = object : Runnable {
+        override fun run() {
+            if (touch != Touch.DRAG || edgeDir == 0) return
+            val next = pager.currentItem + edgeDir
+            if (next >= 0 && next < homeAdapter.itemCount) pager.setCurrentItem(next, true)
+            mainHandler.postDelayed(this, 900)
         }
     }
 
@@ -162,6 +223,10 @@ class MainActivity : Activity() {
         setContentView(R.layout.activity_main)
         prefs = getSharedPreferences("launcher", MODE_PRIVATE)
         config = LauncherConfig(prefs)
+        store = HomeStore(prefs)
+        store.cols = config.columns
+        store.rows = ROWS
+        store.load()
         pendingWidgetId = savedInstanceState?.getInt(KEY_PENDING_WIDGET, -1) ?: -1
         touchSlop = ViewConfiguration.get(this).scaledTouchSlop
         blurSupported = Build.VERSION.SDK_INT >= 31 && windowManager.isCrossWindowBlurEnabled
@@ -203,32 +268,32 @@ class MainActivity : Activity() {
 
         editTopBar = findViewById(R.id.editTopBar)
         editPanel = findViewById(R.id.editPanel)
+        clockRow = findViewById(R.id.clockRow)
         chipLabels = findViewById(R.id.chipLabels)
         chipHeader = findViewById(R.id.chipHeader)
         chipText = findViewById(R.id.chipText)
         chipSize = findViewById(R.id.chipSize)
         chipGrid = findViewById(R.id.chipGrid)
+        chipClockStyle = findViewById(R.id.chipClockStyle)
+        chipClockFont = findViewById(R.id.chipClockFont)
+        chipClockColor = findViewById(R.id.chipClockColor)
 
         drawer = findViewById(R.id.drawer)
         search = findViewById(R.id.search)
         categoryGrid = findViewById(R.id.categoryGrid)
         searchGrid = findViewById(R.id.searchGrid)
         noResults = findViewById(R.id.noResults)
-        categoryPanel = findViewById(R.id.categoryPanel)
-        categoryTitle = findViewById(R.id.categoryTitle)
-        categoryApps = findViewById(R.id.categoryApps)
+
+        dragLayer = findViewById(R.id.dragLayer)
+        dragGhost = findViewById(R.id.dragGhost)
     }
 
     private fun setupHome() {
-        pagesAdapter = PagesAdapter(
-            config, ::launch, ::showDesktopMenu, ::removeFromDesktop,
-            ::onPageReordered, ::bindWidgets, ::showWidgetPicker
-        )
-        pager.adapter = pagesAdapter
+        homeAdapter = HomePagerAdapter(pageBinder)
+        pager.adapter = homeAdapter
         pager.setCurrentItem(HOME_PAGE, false)
         pager.registerOnPageChangeCallback(pageCallback)
 
-        // Плавный переход между страницами
         pager.setPageTransformer { page, position ->
             val d = min(abs(position), 1f)
             page.alpha = 1f - 0.6f * d
@@ -237,7 +302,6 @@ class MainActivity : Activity() {
             page.scaleY = scale
         }
 
-        // Док лежит вне ViewPager2, поэтому не исчезает при перелистывании
         dockAdapter = AppAdapter(config, IconMode.DOCK, ::launch, ::showDockMenu)
         findViewById<RecyclerView>(R.id.dockGrid).apply {
             layoutManager = GridLayoutManager(this@MainActivity, DOCK_SIZE)
@@ -247,7 +311,7 @@ class MainActivity : Activity() {
     }
 
     private fun setupLibrary() {
-        drawer.setBackgroundColor(if (blurSupported) 0x73000000 else 0xF2101014.toInt())
+        drawer.setBackgroundColor(if (blurSupported) 0x40000000 else 0xF2101014.toInt())
 
         categoryAdapter = CategoryAdapter(::openCategory, ::launch, ::showLibraryMenu)
         categoryGrid.layoutManager = GridLayoutManager(this, 2)
@@ -256,12 +320,6 @@ class MainActivity : Activity() {
         searchAdapter = AppAdapter(config, IconMode.DRAWER, ::launch, ::showLibraryMenu)
         searchGrid.layoutManager = GridLayoutManager(this, 4)
         searchGrid.adapter = searchAdapter
-
-        categoryAppsAdapter = AppAdapter(config, IconMode.DRAWER, ::launch, ::showLibraryMenu)
-        categoryApps.layoutManager = GridLayoutManager(this, 4)
-        categoryApps.adapter = categoryAppsAdapter
-
-        findViewById<View>(R.id.categoryBack).setOnClickListener { closeCategory() }
 
         search.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, st: Int, c: Int, a: Int) {}
@@ -275,8 +333,15 @@ class MainActivity : Activity() {
             menuOpen = open
             updateBlur()
         }
-        sheet = ListSheet(findViewById(R.id.sheetLayer)) { open ->
+        widgetSheet = WidgetSheet(findViewById(R.id.sheetLayer)) { open ->
             sheetOpen = open
+            updateBlur()
+        }
+        folderPopup = FolderPopup(
+            findViewById(R.id.folderLayer), config, ::launch, ::onFolderAppLongClick
+        ) { open ->
+            folderOpen = open
+            if (!open) onFolderClosed()
             updateBlur()
         }
         launchAnimator = LaunchAnimator(root, findViewById(R.id.launchOverlay))
@@ -310,7 +375,20 @@ class MainActivity : Activity() {
         }
         chipGrid.setOnClickListener {
             config.columns = if (config.columns == 4) 5 else 4
+            store.cols = config.columns
+            store.relayout()
+            store.save()
             afterStyleChange()
+        }
+
+        chipClockStyle.setOnClickListener {
+            changeClock { it.clockStyle = (it.clockStyle + 1) % ClockWidgetView.STYLE_COUNT }
+        }
+        chipClockFont.setOnClickListener {
+            changeClock { it.clockFont = (it.clockFont + 1) % ClockWidgetView.FONT_FAMILIES.size }
+        }
+        chipClockColor.setOnClickListener {
+            changeClock { it.clockColor = (it.clockColor + 1) % ClockWidgetView.COLORS.size }
         }
         updateChips()
     }
@@ -321,21 +399,15 @@ class MainActivity : Activity() {
                 if (e1 == null) return false
                 if (abs(vy) < abs(vx) * 1.2f) return false
                 val dy = e2.y - e1.y
-                if (menuOpen || sheetOpen || launchAnimator.isShowing) return false
+                if (menuOpen || sheetOpen || folderOpen || launchAnimator.isShowing) return false
                 if (libraryOpen) {
-                    if (dy > 160 && vy > 800) {
-                        if (isCategoryOpen()) {
-                            if (!categoryApps.canScrollVertically(-1)) {
-                                closeCategory()
-                                return true
-                            }
-                        } else if (search.text.isEmpty() && !categoryGrid.canScrollVertically(-1)) {
-                            closeDrawer()
-                            return true
-                        }
+                    if (dy > 160 && vy > 800 && search.text.isEmpty() &&
+                        !categoryGrid.canScrollVertically(-1)
+                    ) {
+                        closeDrawer()
+                        return true
                     }
-                } else if (!editMode && pager.currentItem != 0 && dy < -160 && vy < -600) {
-                    // Свайп вверх по рабочему столу открывает библиотеку приложений
+                } else if (!editMode && dy < -160 && vy < -600) {
                     openDrawer()
                     return true
                 }
@@ -361,7 +433,6 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
-        // Вернулись из приложения: оно "сжимается" обратно в иконку
         if (launchAnimator.isShowing) launchAnimator.close()
     }
 
@@ -381,14 +452,15 @@ class MainActivity : Activity() {
         blurAnimator?.cancel()
         launchAnimator.cancel()
         contextMenu.release()
-        sheet.release()
+        widgetSheet.release()
+        folderPopup.release()
+        dragGhost.animate().cancel()
         drawer.animate().cancel()
         home.animate().cancel()
         dock.animate().cancel()
         pager.animate().cancel()
         editTopBar.animate().cancel()
         editPanel.animate().cancel()
-        categoryPanel.animate().cancel()
         for (view in widgetViews.values) (view.parent as? ViewGroup)?.removeView(view)
         widgetViews.clear()
         pager.unregisterOnPageChangeCallback(pageCallback)
@@ -414,7 +486,8 @@ class MainActivity : Activity() {
 
     private fun goHome() {
         contextMenu.hide()
-        sheet.hide()
+        widgetSheet.hide()
+        folderPopup.hide()
         exitEditMode()
         if (libraryOpen) closeDrawer()
         if (launchAnimator.isShowing) launchAnimator.close()
@@ -425,15 +498,20 @@ class MainActivity : Activity() {
     override fun onBackPressed() {
         when {
             contextMenu.isShowing -> contextMenu.hide()
-            sheet.isShowing -> sheet.hide()
+            widgetSheet.isShowing -> widgetSheet.hide()
+            folderPopup.isShowing -> folderPopup.hide()
             editMode -> exitEditMode()
-            isCategoryOpen() -> closeCategory()
             libraryOpen -> closeDrawer()
             pager.currentItem != HOME_PAGE -> pager.setCurrentItem(HOME_PAGE, true)
         }
     }
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (editMode && !menuOpen && !sheetOpen && !folderOpen && !libraryOpen &&
+            !launchAnimator.isShowing
+        ) {
+            if (handleEditTouch(ev)) return true
+        }
         gestures.onTouchEvent(ev)
         when (ev.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
@@ -466,7 +544,7 @@ class MainActivity : Activity() {
                 } else if (requestCode == REQ_BIND) {
                     configureOrAdd(id)
                 } else {
-                    addWidget(id)
+                    finishAddWidget(id)
                 }
             }
             REQ_WALLPAPER -> {
@@ -485,8 +563,9 @@ class MainActivity : Activity() {
             mainHandler.post {
                 if (isDestroyed || isFinishing) return@post
                 allApps = apps
+                appMap = apps.associateBy { it.component }
                 buildCategories()
-                if (!prefs.contains(KEY_DOCK)) pinDefaults() else refresh()
+                onAppsLoaded()
             }
         }
     }
@@ -500,21 +579,19 @@ class MainActivity : Activity() {
             val info = ri.activityInfo ?: continue
             if (info.packageName == packageName) continue
             val component = ComponentName(info.packageName, info.name)
-            // Иконка уже была обработана раньше — берём из кэша
             val cached = iconCache[component]
             if (cached != null) {
                 result.add(cached)
                 continue
             }
             try {
-                val bitmap = IconFactory.build(ri.loadIcon(pm))
-                val color = IconFactory.averageColor(bitmap)
+                val bitmap = IconFactory.render(ri.loadIcon(pm))
                 val app = AppInfo(
                     label = ri.loadLabel(pm).toString(),
                     component = component,
-                    icon = BitmapDrawable(res, IconFactory.toHardware(bitmap)),
+                    icon = BitmapDrawable(res, bitmap),
                     category = AppCategory.of(info.applicationInfo),
-                    color = color
+                    color = IconFactory.averageColor(bitmap)
                 )
                 iconCache[component] = app
                 result.add(app)
@@ -559,7 +636,44 @@ class MainActivity : Activity() {
         }
     }
 
-    // ================= Рабочий стол и док =================
+    private fun appByFlat(flat: String): AppInfo? {
+        val component = ComponentName.unflattenFromString(flat) ?: return null
+        return appMap[component]
+    }
+
+    private fun onAppsLoaded() {
+        if (allApps.isEmpty()) {
+            refresh()
+            return
+        }
+        if (!store.hasData()) {
+            if (prefs.contains(KEY_DOCK)) migrateFromV4() else pinDefaults()
+            return
+        }
+        var changed = store.prune(allApps.map { it.component.flattenToString() }.toSet())
+        if (pruneStaleWidgets()) changed = true
+        if (changed) store.save()
+        refresh()
+    }
+
+    private fun pruneStaleWidgets(): Boolean {
+        var changed = false
+        val iterator = store.items.iterator()
+        while (iterator.hasNext()) {
+            val item = iterator.next()
+            if (item.type != ItemType.WIDGET) continue
+            val info = try { widgetManager.getAppWidgetInfo(item.widgetId) } catch (e: Exception) { null }
+            if (info == null) {
+                try { widgetHost.deleteAppWidgetId(item.widgetId) } catch (e: Exception) { /* ignore */ }
+                widgetViews.remove(item.widgetId)
+                iterator.remove()
+                changed = true
+            }
+        }
+        return changed
+    }
+
+    // ================= Док (список) =================
 
     private fun readList(key: String): List<ComponentName> =
         prefs.getString(key, "").orEmpty()
@@ -576,65 +690,7 @@ class MainActivity : Activity() {
     }
 
     private fun resolve(list: List<ComponentName>): List<AppInfo> =
-        list.mapNotNull { c -> allApps.firstOrNull { it.component == c } }
-
-    private fun refresh(force: Boolean = false) {
-        val desktop = resolve(readList(KEY_PINNED))
-        desktopEmpty = desktop.isEmpty()
-        pagesAdapter.submit(desktop, force)
-        dockAdapter.submit(resolve(readList(KEY_DOCK)), force)
-        updateDots(pager.currentItem)
-        updateHint(pager.currentItem)
-        applyFilter(force)
-    }
-
-    private fun updateDots(current: Int) {
-        val count = pagesAdapter.itemCount
-        if (count <= 1) {
-            dotsBar.removeAllViews()
-            dotsBar.visibility = View.INVISIBLE
-            return
-        }
-        dotsBar.visibility = View.VISIBLE
-        // Точки пересоздаём только если изменилось число страниц
-        if (dotsBar.childCount != count) {
-            dotsBar.removeAllViews()
-            val size = dp(7).toInt()
-            val margin = dp(4).toInt()
-            for (i in 0 until count) {
-                val dot = View(this)
-                dot.setBackgroundResource(R.drawable.bg_dot)
-                val params = LinearLayout.LayoutParams(size, size)
-                params.setMargins(margin, 0, margin, 0)
-                dotsBar.addView(dot, params)
-            }
-        }
-        for (i in 0 until count) {
-            dotsBar.getChildAt(i).animate()
-                .alpha(if (i == current) 1f else 0.35f)
-                .setDuration(150)
-                .start()
-        }
-    }
-
-    private fun updateHint(page: Int) {
-        emptyHint.visibility = if (desktopEmpty && page == HOME_PAGE) View.VISIBLE else View.GONE
-    }
-
-    private fun removeFrom(key: String, app: AppInfo) =
-        writeList(key, readList(key) - app.component)
-
-    private fun removeFromDesktop(app: AppInfo) = removeFrom(KEY_PINNED, app)
-
-    private fun addToDesktop(app: AppInfo) {
-        val list = readList(KEY_PINNED)
-        if (app.component in list) {
-            toast(R.string.already_added)
-            return
-        }
-        writeList(KEY_PINNED, list + app.component)
-        toast(R.string.added_to_home)
-    }
+        list.mapNotNull { c -> appMap[c] }
 
     private fun addToDock(app: AppInfo) {
         val current = resolve(readList(KEY_DOCK)).map { it.component }
@@ -648,18 +704,17 @@ class MainActivity : Activity() {
         }
     }
 
-    // Порядок иконок после перетаскивания в режиме редактирования
-    private fun onPageReordered(page: Int, list: List<AppInfo>) {
-        val all = resolve(readList(KEY_PINNED)).map { it.component }.toMutableList()
-        val start = page * pagesAdapter.pageSize
-        for (i in list.indices) {
-            if (start + i < all.size) all[start + i] = list[i].component
-        }
-        saveList(KEY_PINNED, all)
-        pagesAdapter.syncPage(page, list)
+    // ================= Первый запуск и перенос данных =================
+
+    private fun addAppItem(flat: String): Boolean {
+        if (store.items.any { it.type == ItemType.APP && it.component == flat }) return false
+        val spot = store.findFree(1, 1, 0)
+        val item = HomeItem(store.newId(), ItemType.APP, spot.first, spot.second, spot.third)
+        item.component = flat
+        store.items.add(item)
+        return true
     }
 
-    // Первый запуск: на экране базовые приложения, в доке — главные
     private fun pinDefaults() {
         val dockApps = ArrayList<AppInfo>()
         val dockIntents = listOf(
@@ -703,13 +758,309 @@ class MainActivity : Activity() {
                 addDesk(app)
             }
         }
-        saveList(KEY_PINNED, desk.map { it.component })
+        for (app in desk) addAppItem(app.component.flattenToString())
+        store.save()
         writeList(KEY_DOCK, dockApps.map { it.component })
     }
 
-    // ================= Библиотека приложений =================
+    // Данные из прошлой версии (v4): список значков и виджетов
+    private fun migrateFromV4() {
+        for (c in readList(KEY_PINNED)) addAppItem(c.flattenToString())
+        for (id in readWidgetIds()) {
+            val info: AppWidgetProviderInfo? =
+                try { widgetManager.getAppWidgetInfo(id) } catch (e: Exception) { null }
+            if (info == null) continue
+            val spot = store.findFree(2, 2, 0)
+            val item = HomeItem(store.newId(), ItemType.WIDGET, spot.first, spot.second, spot.third, 2, 2)
+            item.widgetId = id
+            store.items.add(item)
+        }
+        store.save()
+        refresh()
+    }
 
-    private fun isCategoryOpen() = libraryOpen && categoryPanel.visibility == View.VISIBLE
+    private fun readWidgetIds(): List<Int> =
+        prefs.getString(KEY_WIDGETS, "").orEmpty().split(",").mapNotNull { it.toIntOrNull() }
+
+    // ================= Рабочий стол =================
+
+    private fun currentPageView(): HomePageView? = homeAdapter.pageView(pager.currentItem)
+
+    private fun refresh(force: Boolean = false) {
+        dockAdapter.submit(resolve(readList(KEY_DOCK)), force)
+        homeAdapter.notifyDataSetChanged()
+        updateDots(pager.currentItem)
+        updateHint(pager.currentItem)
+        applyFilter(force)
+    }
+
+    private fun bindHomePage(page: Int, view: HomePageView) {
+        view.cols = store.cols
+        view.rows = store.rows
+        val frames = ArrayList<ItemFrame>()
+        for (item in store.itemsOn(page)) {
+            val frame = buildFrame(item)
+            if (frame != null) frames.add(frame)
+        }
+        view.setFrames(frames)
+        view.setDrop(null, 0)
+        view.selectedItem = if (editMode) selectedItem else null
+    }
+
+    private fun buildFrame(item: HomeItem): ItemFrame? {
+        val frame = ItemFrame(this, item)
+        val params = FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+        )
+        when (item.type) {
+            ItemType.APP, ItemType.FOLDER -> {
+                if (!buildIconContent(frame, item, params)) return null
+            }
+            ItemType.WIDGET -> {
+                val info = try { widgetManager.getAppWidgetInfo(item.widgetId) } catch (e: Exception) { null }
+                if (info == null) return null
+                val view = widgetViews.getOrPut(item.widgetId) { createWidgetView(item.widgetId, info) }
+                (view.parent as? ViewGroup)?.removeView(view)
+                val holder = FrameLayout(this)
+                holder.clipToOutline = true
+                holder.outlineProvider = roundedOutline(22)
+                holder.addView(
+                    view,
+                    FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+                    )
+                )
+                frame.setContent(holder, params)
+            }
+            ItemType.CLOCK -> {
+                val clock = ClockWidgetView(this)
+                clock.configure(item.clockStyle, item.clockFont, item.clockColor)
+                frame.setContent(clock, params)
+            }
+        }
+        frame.setEditing(editMode, item.type == ItemType.WIDGET || item.type == ItemType.CLOCK)
+        return frame
+    }
+
+    private fun buildIconContent(
+        frame: ItemFrame, item: HomeItem, params: FrameLayout.LayoutParams
+    ): Boolean {
+        val content = layoutInflater.inflate(R.layout.item_home, frame, false)
+        val icon = content.findViewById<ImageView>(R.id.icon)
+        val folderIcon = content.findViewById<FolderIconView>(R.id.folderIcon)
+        val iconHolder = content.findViewById<View>(R.id.iconHolder)
+        val label = content.findViewById<TextView>(R.id.label)
+
+        // Размер иконки растёт вместе с размером объекта (1x1, 2x2)
+        var baseDp = config.iconSizeDp
+        if (config.columns >= 5) baseDp = min(baseDp, 48)
+        val span = min(item.spanX, item.spanY)
+        val px = (baseDp * span * resources.displayMetrics.density).toInt()
+
+        if (item.type == ItemType.APP) {
+            val app = appByFlat(item.component) ?: return false
+            icon.setImageDrawable(app.icon)
+            label.text = app.label
+            setSquare(icon, px)
+            content.setOnClickListener { launch(app, icon) }
+            content.setOnLongClickListener {
+                showHomeAppMenu(item, app, icon)
+                true
+            }
+        } else {
+            val apps = item.apps.mapNotNull { appByFlat(it) }
+            icon.visibility = View.GONE
+            folderIcon.visibility = View.VISIBLE
+            folderIcon.setApps(apps)
+            label.text = item.title
+            setSquare(folderIcon, px)
+            content.setOnClickListener { showHomeFolder(item, folderIcon) }
+            content.setOnLongClickListener {
+                showFolderMenu(item, folderIcon)
+                true
+            }
+        }
+        label.visibility = if (config.showLabels) View.VISIBLE else View.GONE
+        label.setTextColor(config.textColor)
+        PressEffect.attach(content)
+        frame.badgeAnchor = iconHolder
+        frame.setContent(content, params)
+        return true
+    }
+
+    private fun setSquare(view: View, px: Int) {
+        val lp = view.layoutParams
+        lp.width = px
+        lp.height = px
+        view.layoutParams = lp
+    }
+
+    private fun roundedOutline(radiusDp: Int) = object : ViewOutlineProvider() {
+        override fun getOutline(view: View, outline: Outline) {
+            outline.setRoundRect(0, 0, view.width, view.height, dp(radiusDp))
+        }
+    }
+
+    private fun updateDots(current: Int) {
+        val count = homeAdapter.itemCount
+        if (count <= 1) {
+            dotsBar.removeAllViews()
+            dotsBar.visibility = View.INVISIBLE
+            return
+        }
+        dotsBar.visibility = View.VISIBLE
+        if (dotsBar.childCount != count) {
+            dotsBar.removeAllViews()
+            val size = dp(7).toInt()
+            val margin = dp(4).toInt()
+            for (i in 0 until count) {
+                val dot = View(this)
+                dot.setBackgroundResource(R.drawable.bg_dot)
+                val params = LinearLayout.LayoutParams(size, size)
+                params.setMargins(margin, 0, margin, 0)
+                dotsBar.addView(dot, params)
+            }
+        }
+        for (i in 0 until count) {
+            dotsBar.getChildAt(i).animate()
+                .alpha(if (i == current) 1f else 0.35f)
+                .setDuration(150)
+                .start()
+        }
+    }
+
+    private fun updateHint(page: Int) {
+        emptyHint.visibility =
+            if (store.items.isEmpty() && page == HOME_PAGE && !editMode) View.VISIBLE else View.GONE
+    }
+
+    private fun addToDesktop(app: AppInfo) {
+        if (!addAppItem(app.component.flattenToString())) {
+            toast(R.string.already_added)
+            return
+        }
+        store.save()
+        homeAdapter.notifyDataSetChanged()
+        updateHint(pager.currentItem)
+        toast(R.string.added_to_home)
+    }
+
+    private fun removeItem(item: HomeItem) {
+        if (item.type == ItemType.WIDGET) {
+            widgetViews.remove(item.widgetId)?.let { (it.parent as? ViewGroup)?.removeView(it) }
+            try { widgetHost.deleteAppWidgetId(item.widgetId) } catch (e: Exception) { /* ignore */ }
+        }
+        store.items.remove(item)
+        if (selectedItem === item) selectItem(null)
+        store.save()
+        homeAdapter.notifyDataSetChanged()
+        updateDots(pager.currentItem)
+        updateHint(pager.currentItem)
+    }
+
+    private fun mergeItems(target: HomeItem, dragged: HomeItem) {
+        if (target.type == ItemType.FOLDER) {
+            target.apps.add(dragged.component)
+            store.items.remove(dragged)
+        } else {
+            val folder = HomeItem(store.newId(), ItemType.FOLDER, target.page, target.col, target.row)
+            folder.title = getString(R.string.folder_default)
+            folder.apps.add(target.component)
+            folder.apps.add(dragged.component)
+            store.items.remove(target)
+            store.items.remove(dragged)
+            store.items.add(folder)
+        }
+    }
+
+    /** Новый объект на ближайшем свободном месте текущей страницы. */
+    private fun placeNewItem(type: ItemType, sx: Int, sy: Int, init: (HomeItem) -> Unit): HomeItem {
+        val w = min(sx, store.cols)
+        val h = min(sy, store.rows)
+        val spot = store.findFree(w, h, pager.currentItem)
+        val item = HomeItem(store.newId(), type, spot.first, spot.second, spot.third, w, h)
+        init(item)
+        store.items.add(item)
+        store.save()
+        homeAdapter.notifyDataSetChanged()
+        pager.setCurrentItem(min(item.page, homeAdapter.itemCount - 1), true)
+        updateHint(item.page)
+        if (editMode) selectItem(item)
+        return item
+    }
+
+    // ================= Папки =================
+
+    private fun rectOnRoot(v: View): RectF {
+        val r = IntArray(2)
+        root.getLocationOnScreen(r)
+        val l = IntArray(2)
+        v.getLocationOnScreen(l)
+        val x = (l[0] - r[0]).toFloat()
+        val y = (l[1] - r[1]).toFloat()
+        return RectF(x, y, x + v.width, y + v.height)
+    }
+
+    private fun showHomeFolder(item: HomeItem, anchor: View) {
+        val apps = item.apps.mapNotNull { appByFlat(it) }
+        openHomeFolder = item
+        folderPopup.show(item.title, apps, rectOnRoot(anchor), true) { title ->
+            item.title = title
+            store.save()
+        }
+    }
+
+    private fun openCategory(item: CategoryItem, anchor: View) {
+        hideKeyboard()
+        openHomeFolder = null
+        folderPopup.show(item.title, item.apps, rectOnRoot(anchor), false, null)
+    }
+
+    private fun onFolderClosed() {
+        val closed = openHomeFolder
+        openHomeFolder = null
+        if (closed != null) homeAdapter.notifyDataSetChanged()
+    }
+
+    private fun onFolderAppLongClick(app: AppInfo, anchor: View) {
+        val folder = openHomeFolder
+        if (folder == null) {
+            showLibraryMenu(app, anchor)
+            return
+        }
+        openMenu(
+            app.icon, anchor,
+            listOf(
+                MenuAction(getString(R.string.remove_from_folder), R.drawable.ic_remove) {
+                    removeFromFolder(folder, app)
+                },
+                infoAction(app),
+                uninstallAction(app)
+            )
+        )
+    }
+
+    private fun removeFromFolder(folder: HomeItem, app: AppInfo) {
+        val flat = app.component.flattenToString()
+        folder.apps.remove(flat)
+        addAppItem(flat)
+        if (folder.apps.size <= 1) {
+            val last = folder.apps.firstOrNull()
+            store.items.remove(folder)
+            if (last != null) {
+                val single = HomeItem(store.newId(), ItemType.APP, folder.page, folder.col, folder.row)
+                single.component = last
+                store.items.add(single)
+            }
+            folderPopup.hide()
+        } else {
+            folderPopup.update(folder.apps.mapNotNull { appByFlat(it) })
+        }
+        store.save()
+        homeAdapter.notifyDataSetChanged()
+    }
+
+    // ================= Библиотека приложений =================
 
     private fun buildCategories() {
         val groups = allApps.groupBy { it.category }
@@ -728,7 +1079,7 @@ class MainActivity : Activity() {
             noResults.visibility = View.GONE
             return
         }
-        if (categoryPanel.visibility == View.VISIBLE) categoryPanel.visibility = View.GONE
+        if (folderPopup.isShowing && openHomeFolder == null) folderPopup.hide()
         val results = allApps.filter { it.label.lowercase().contains(q) }
         searchAdapter.submit(results, force)
         categoryGrid.visibility = View.GONE
@@ -740,7 +1091,6 @@ class MainActivity : Activity() {
         if (libraryOpen || editMode) return
         libraryOpen = true
         search.setText("")
-        categoryPanel.visibility = View.GONE
         drawer.animate().cancel()
         home.animate().cancel()
         drawer.alpha = 0f
@@ -759,7 +1109,7 @@ class MainActivity : Activity() {
         if (!libraryOpen) return
         libraryOpen = false
         hideKeyboard()
-        categoryPanel.visibility = View.GONE
+        if (folderPopup.isShowing && openHomeFolder == null) folderPopup.hide()
         drawer.animate().cancel()
         home.animate().cancel()
         home.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(260)
@@ -776,27 +1126,6 @@ class MainActivity : Activity() {
         updateBlur()
     }
 
-    private fun openCategory(item: CategoryItem) {
-        hideKeyboard()
-        categoryTitle.text = item.title
-        categoryAppsAdapter.submit(item.apps, true)
-        categoryPanel.animate().cancel()
-        categoryPanel.alpha = 0f
-        categoryPanel.scaleX = 0.94f
-        categoryPanel.scaleY = 0.94f
-        categoryPanel.visibility = View.VISIBLE
-        categoryPanel.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(240)
-            .setInterpolator(DecelerateInterpolator(2f)).start()
-    }
-
-    private fun closeCategory() {
-        if (categoryPanel.visibility != View.VISIBLE) return
-        categoryPanel.animate().cancel()
-        categoryPanel.animate().alpha(0f).scaleX(0.94f).scaleY(0.94f).setDuration(180)
-            .withEndAction { categoryPanel.visibility = View.GONE }
-            .start()
-    }
-
     private fun hideKeyboard() {
         val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
         imm.hideSoftInputFromWindow(search.windowToken, 0)
@@ -808,7 +1137,7 @@ class MainActivity : Activity() {
         if (!blurSupported) return
         val target = when {
             libraryOpen -> 48
-            menuOpen || sheetOpen || editMode -> 26
+            menuOpen || sheetOpen || folderOpen || editMode -> 26
             else -> 0
         }
         val px = dp(target).toInt()
@@ -833,6 +1162,7 @@ class MainActivity : Activity() {
             .addCategory(Intent.CATEGORY_LAUNCHER)
             .setComponent(app.component)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+        // Приложение стартует только после того, как анимация доиграла до конца
         launchAnimator.open(app, source) {
             try {
                 val options = ActivityOptions.makeCustomAnimation(
@@ -854,7 +1184,7 @@ class MainActivity : Activity() {
         }
     }
 
-    // ================= Меню приложений (как на iPhone) =================
+    // ================= Меню (как на iPhone) =================
 
     private fun infoAction(app: AppInfo) =
         MenuAction(getString(R.string.app_info), R.drawable.ic_info) {
@@ -873,16 +1203,16 @@ class MainActivity : Activity() {
             )
         }
 
-    private fun openMenu(app: AppInfo, anchor: View, actions: List<MenuAction>) {
+    private fun openMenu(drawable: Drawable, anchor: View, actions: List<MenuAction>) {
         anchor.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-        contextMenu.show(app, anchor, actions)
+        contextMenu.show(drawable, anchor, actions)
     }
 
-    private fun showDesktopMenu(app: AppInfo, anchor: View) = openMenu(
-        app, anchor,
+    private fun showHomeAppMenu(item: HomeItem, app: AppInfo, anchor: View) = openMenu(
+        app.icon, anchor,
         listOf(
             MenuAction(getString(R.string.remove_from_home), R.drawable.ic_remove) {
-                removeFrom(KEY_PINNED, app)
+                removeItem(item)
             },
             MenuAction(getString(R.string.edit_home), R.drawable.ic_edit) { enterEditMode() },
             infoAction(app),
@@ -890,11 +1220,21 @@ class MainActivity : Activity() {
         )
     )
 
+    private fun showFolderMenu(item: HomeItem, anchor: View) = openMenu(
+        snapshotDrawable(anchor), anchor,
+        listOf(
+            MenuAction(getString(R.string.edit_home), R.drawable.ic_edit) { enterEditMode() },
+            MenuAction(getString(R.string.delete_folder), R.drawable.ic_delete, true) {
+                removeItem(item)
+            }
+        )
+    )
+
     private fun showDockMenu(app: AppInfo, anchor: View) = openMenu(
-        app, anchor,
+        app.icon, anchor,
         listOf(
             MenuAction(getString(R.string.remove_from_dock), R.drawable.ic_remove) {
-                removeFrom(KEY_DOCK, app)
+                writeList(KEY_DOCK, readList(KEY_DOCK) - app.component)
             },
             MenuAction(getString(R.string.edit_home), R.drawable.ic_edit) { enterEditMode() },
             infoAction(app),
@@ -903,7 +1243,7 @@ class MainActivity : Activity() {
     )
 
     private fun showLibraryMenu(app: AppInfo, anchor: View) = openMenu(
-        app, anchor,
+        app.icon, anchor,
         listOf(
             MenuAction(getString(R.string.add_to_home), R.drawable.ic_add) { addToDesktop(app) },
             MenuAction(getString(R.string.add_to_dock), R.drawable.ic_add) { addToDock(app) },
@@ -912,14 +1252,35 @@ class MainActivity : Activity() {
         )
     )
 
+    private fun snapshot(view: View): Bitmap? {
+        if (view.width <= 0 || view.height <= 0) return null
+        return try {
+            val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+            view.draw(Canvas(bitmap))
+            bitmap
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    private fun snapshotDrawable(view: View): Drawable {
+        val bitmap = snapshot(view)
+        return if (bitmap != null) BitmapDrawable(resources, bitmap) else ColorDrawable(0x33FFFFFF)
+    }
+
     // ================= Редактор главного экрана =================
 
     private fun enterEditMode() {
         if (editMode || libraryOpen) return
         editMode = true
         home.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-        pagesAdapter.editMode = true
+        if (folderPopup.isShowing) folderPopup.hide()
+        selectedItem = null
+        homeAdapter.notifyDataSetChanged()
+        updateDots(pager.currentItem)
+        updateHint(pager.currentItem)
         updateChips()
+        updateClockRow()
 
         editTopBar.animate().cancel()
         editTopBar.alpha = 0f
@@ -942,8 +1303,16 @@ class MainActivity : Activity() {
 
     private fun exitEditMode() {
         if (!editMode) return
+        if (touch == Touch.DRAG) endDrag(true)
+        touch = Touch.NONE
         editMode = false
-        pagesAdapter.editMode = false
+        selectedItem = null
+        store.compact()
+        store.save()
+        homeAdapter.notifyDataSetChanged()
+        updateDots(pager.currentItem)
+        updateHint(pager.currentItem)
+        updateClockRow()
 
         editTopBar.animate().cancel()
         editTopBar.animate().alpha(0f).setDuration(160)
@@ -958,6 +1327,29 @@ class MainActivity : Activity() {
         pager.animate().cancel()
         pager.animate().scaleX(1f).scaleY(1f).translationY(0f).setDuration(240).start()
         updateBlur()
+    }
+
+    private fun selectItem(item: HomeItem?) {
+        selectedItem = item
+        for (pv in homeAdapter.allPageViews()) pv.selectedItem = null
+        if (item != null) homeAdapter.pageView(item.page)?.selectedItem = item
+        updateClockRow()
+    }
+
+    private fun onEditTap(item: HomeItem) {
+        if (touchBadgeHit) {
+            removeItem(item)
+            return
+        }
+        if (selectedItem === item) {
+            if (item.type == ItemType.FOLDER) {
+                val frame = currentPageView()?.frameOf(item)
+                val anchor: View? = frame?.badgeAnchor ?: frame
+                if (anchor != null) showHomeFolder(item, anchor)
+            }
+        } else {
+            selectItem(item)
+        }
     }
 
     private fun afterStyleChange() {
@@ -992,7 +1384,352 @@ class MainActivity : Activity() {
             getString(if (config.darkText) R.string.color_dark else R.string.color_white)
         )
         chipSize.text = getString(R.string.chip_size, sizeName())
-        chipGrid.text = getString(R.string.chip_grid, config.columns, PagesAdapter.ROWS)
+        chipGrid.text = getString(R.string.chip_grid, config.columns, ROWS)
+    }
+
+    private fun selectedClock(): HomeItem? = selectedItem?.takeIf { it.type == ItemType.CLOCK }
+
+    private fun updateClockRow() {
+        val clock = if (editMode) selectedClock() else null
+        if (clock == null) {
+            clockRow.visibility = View.GONE
+            return
+        }
+        clockRow.visibility = View.VISIBLE
+        val styles = resources.getStringArray(R.array.clock_styles)
+        val fonts = resources.getStringArray(R.array.clock_fonts)
+        val colors = resources.getStringArray(R.array.clock_colors)
+        chipClockStyle.text = getString(R.string.chip_clock_style, styles[clock.clockStyle % styles.size])
+        chipClockFont.text = getString(R.string.chip_clock_font, fonts[clock.clockFont % fonts.size])
+        chipClockColor.text = getString(R.string.chip_clock_color, colors[clock.clockColor % colors.size])
+    }
+
+    private fun changeClock(change: (HomeItem) -> Unit) {
+        val clock = selectedClock() ?: return
+        change(clock)
+        store.save()
+        homeAdapter.notifyItemChanged(clock.page)
+        updateClockRow()
+    }
+
+    // ================= Перетаскивание и изменение размера =================
+
+    private fun hits(v: View, x: Float, y: Float): Boolean {
+        if (v.visibility != View.VISIBLE) return false
+        val loc = IntArray(2)
+        v.getLocationOnScreen(loc)
+        return x >= loc[0] && x <= loc[0] + v.width && y >= loc[1] && y <= loc[1] + v.height
+    }
+
+    private fun hitsBadge(frame: ItemFrame, x: Float, y: Float): Boolean {
+        val badge = frame.badge
+        if (badge.visibility != View.VISIBLE) return false
+        val loc = IntArray(2)
+        badge.getLocationOnScreen(loc)
+        val cx = loc[0] + badge.width / 2f
+        val cy = loc[1] + badge.height / 2f
+        val r = dp(20)
+        return abs(x - cx) <= r && abs(y - cy) <= r
+    }
+
+    /** Переводит экранные координаты в координаты страницы (с учётом масштаба в режиме редактирования). */
+    private fun toPage(page: HomePageView, rawX: Float, rawY: Float): PointF {
+        val loc = IntArray(2)
+        page.getLocationOnScreen(loc)
+        val s = pager.scaleX
+        return PointF((rawX - loc[0]) / s, (rawY - loc[1]) / s)
+    }
+
+    private fun handleEditTouch(ev: MotionEvent): Boolean {
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                touch = Touch.NONE
+                if (hits(editPanel, ev.rawX, ev.rawY) || hits(editTopBar, ev.rawX, ev.rawY)) return false
+                val page = currentPageView() ?: return false
+                val p = toPage(page, ev.rawX, ev.rawY)
+                downRawX = ev.rawX
+                downRawY = ev.rawY
+                lastRawX = ev.rawX
+                lastRawY = ev.rawY
+
+                // Угловые маркеры выбранного объекта — изменение размера
+                val selected = selectedItem
+                if (selected != null) {
+                    val corner = page.cornerAt(p.x, p.y)
+                    if (corner >= 0) {
+                        touch = Touch.RESIZE
+                        touchItem = selected
+                        resizeCorner = corner
+                        return true
+                    }
+                }
+                // Кнопка удаления (выступает за границы объекта)
+                for (i in page.childCount - 1 downTo 0) {
+                    val f = page.getChildAt(i) as? ItemFrame ?: continue
+                    if (hitsBadge(f, ev.rawX, ev.rawY)) {
+                        touch = Touch.PENDING
+                        touchItem = f.item
+                        touchBadgeHit = true
+                        return true
+                    }
+                }
+                val frame = page.frameAt(p.x, p.y)
+                if (frame != null) {
+                    touch = Touch.PENDING
+                    touchItem = frame.item
+                    touchBadgeHit = false
+                    return true
+                }
+                if (selectedItem != null) selectItem(null)
+                return false
+            }
+            MotionEvent.ACTION_MOVE -> {
+                lastRawX = ev.rawX
+                lastRawY = ev.rawY
+                when (touch) {
+                    Touch.PENDING -> {
+                        val moved = abs(ev.rawX - downRawX) > touchSlop ||
+                            abs(ev.rawY - downRawY) > touchSlop
+                        val item = touchItem
+                        if (moved && !touchBadgeHit && item != null) startDrag(item, ev.rawX, ev.rawY)
+                    }
+                    Touch.DRAG -> updateDrag(ev.rawX, ev.rawY)
+                    Touch.RESIZE -> updateResize(ev.rawX, ev.rawY)
+                    Touch.NONE -> return false
+                }
+                return true
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                val current = touch
+                touch = Touch.NONE
+                val cancelled = ev.actionMasked == MotionEvent.ACTION_CANCEL
+                when (current) {
+                    Touch.PENDING -> {
+                        val item = touchItem
+                        if (!cancelled && item != null) onEditTap(item)
+                    }
+                    Touch.DRAG -> endDrag(cancelled)
+                    Touch.RESIZE -> store.save()
+                    Touch.NONE -> return false
+                }
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun startDrag(item: HomeItem, rawX: Float, rawY: Float) {
+        val page = currentPageView() ?: return
+        val frame = page.frameOf(item) ?: return
+        val bitmap = snapshot(frame) ?: return
+        val loc = IntArray(2)
+        frame.getLocationOnScreen(loc)
+        val rootLoc = IntArray(2)
+        root.getLocationOnScreen(rootLoc)
+        val s = pager.scaleX
+
+        dragOrigX = (loc[0] - rootLoc[0]).toFloat()
+        dragOrigY = (loc[1] - rootLoc[1]).toFloat()
+        dragOffX = rawX - loc[0]
+        dragOffY = rawY - loc[1]
+
+        dragGhost.animate().cancel()
+        dragGhost.setImageBitmap(bitmap)
+        val lp = dragGhost.layoutParams as FrameLayout.LayoutParams
+        lp.width = bitmap.width
+        lp.height = bitmap.height
+        dragGhost.layoutParams = lp
+        dragGhost.pivotX = 0f
+        dragGhost.pivotY = 0f
+        dragGhost.translationX = dragOrigX
+        dragGhost.translationY = dragOrigY
+        dragGhost.scaleX = s
+        dragGhost.scaleY = s
+        dragGhost.alpha = 1f
+        dragLayer.visibility = View.VISIBLE
+        dragGhost.animate().scaleX(s * 1.08f).scaleY(s * 1.08f).setDuration(120).start()
+
+        frame.alpha = 0f
+        Jiggle.stop(frame)
+        dragItem = item
+        dragTarget = null
+        selectItem(null)
+        touch = Touch.DRAG
+        home.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        updateDrag(rawX, rawY)
+    }
+
+    private fun updateDrag(rawX: Float, rawY: Float) {
+        val item = dragItem ?: return
+        val rootLoc = IntArray(2)
+        root.getLocationOnScreen(rootLoc)
+        dragGhost.translationX = rawX - dragOffX - rootLoc[0]
+        dragGhost.translationY = rawY - dragOffY - rootLoc[1]
+
+        // У края экрана страницы перелистываются
+        val screenW = resources.displayMetrics.widthPixels
+        val zone = when {
+            rawX < dp(36) -> -1
+            rawX > screenW - dp(36) -> 1
+            else -> 0
+        }
+        if (zone != edgeDir) {
+            mainHandler.removeCallbacks(edgeRunnable)
+            edgeDir = zone
+            if (zone != 0) mainHandler.postDelayed(edgeRunnable, 600)
+        }
+
+        val target = computeDrop(rawX, rawY, item)
+        dragTarget = target
+        for (pv in homeAdapter.allPageViews()) pv.setDrop(null, 0)
+        val pv = currentPageView() ?: return
+        if (target != null) {
+            val merge = target.merge
+            val rect = if (merge != null) pv.rectOf(merge)
+            else pv.rectFor(target.col, target.row, item.spanX, item.spanY)
+            pv.setDrop(rect, if (merge != null) 1 else if (target.valid) 0 else 2)
+        }
+    }
+
+    private fun computeDrop(rawX: Float, rawY: Float, item: HomeItem): DropTarget? {
+        val pv = currentPageView() ?: return null
+        val page = pager.currentItem
+        val cw = pv.cellW()
+        val ch = pv.cellH()
+        if (cw <= 0f || ch <= 0f) return null
+        val p = toPage(pv, rawX, rawY)
+        val s = pager.scaleX
+
+        // Иконку можно бросить на другую иконку или папку — получится папка
+        if (item.type == ItemType.APP && item.spanX == 1 && item.spanY == 1) {
+            val pc = floor((p.x - pv.pad) / cw).toInt()
+            val pr = floor((p.y - pv.pad) / ch).toInt()
+            val under = store.itemAt(page, pc, pr, item)
+            if (under != null && (under.type == ItemType.APP || under.type == ItemType.FOLDER)) {
+                val rect = pv.rectOf(under)
+                val inner = RectF(rect)
+                inner.inset(rect.width() * 0.2f, rect.height() * 0.2f)
+                if (inner.contains(p.x, p.y)) return DropTarget(page, under.col, under.row, under, true)
+            }
+        }
+
+        var col = Math.round((p.x - dragOffX / s - pv.pad) / cw)
+        var row = Math.round((p.y - dragOffY / s - pv.pad) / ch)
+        col = col.coerceIn(0, max(0, store.cols - item.spanX))
+        row = row.coerceIn(0, max(0, store.rows - item.spanY))
+        if (store.isFree(page, col, row, item.spanX, item.spanY, item)) {
+            return DropTarget(page, col, row, null, true)
+        }
+        val spot = store.findFreeNear(page, col, row, item.spanX, item.spanY, item)
+        return if (spot != null) DropTarget(page, spot.first, spot.second, null, true)
+        else DropTarget(page, col, row, null, false)
+    }
+
+    private fun endDrag(cancelled: Boolean) {
+        mainHandler.removeCallbacks(edgeRunnable)
+        edgeDir = 0
+        val item = dragItem
+        if (item == null) {
+            finishDrag()
+            return
+        }
+        val target = if (cancelled) null else dragTarget
+        for (pv in homeAdapter.allPageViews()) pv.setDrop(null, 0)
+        val pv = currentPageView()
+        val rootLoc = IntArray(2)
+        root.getLocationOnScreen(rootLoc)
+        val s = pager.scaleX
+
+        var destX = dragOrigX
+        var destY = dragOrigY
+        var destScale = s
+        var fade = false
+        if (target != null && target.valid && pv != null) {
+            val pvLoc = IntArray(2)
+            pv.getLocationOnScreen(pvLoc)
+            val merge = target.merge
+            if (merge != null) {
+                val rect = pv.rectOf(merge)
+                destScale = s * 0.4f
+                destX = pvLoc[0] + rect.centerX() * s - rootLoc[0] - dragGhost.width * destScale / 2f
+                destY = pvLoc[1] + rect.centerY() * s - rootLoc[1] - dragGhost.height * destScale / 2f
+                fade = true
+                mergeItems(merge, item)
+            } else {
+                val rect = pv.rectFor(target.col, target.row, item.spanX, item.spanY)
+                destX = pvLoc[0] + (rect.left + dp(2)) * s - rootLoc[0]
+                destY = pvLoc[1] + (rect.top + dp(2)) * s - rootLoc[1]
+                item.page = target.page
+                item.col = target.col
+                item.row = target.row
+            }
+            store.save()
+        }
+        dragGhost.animate().cancel()
+        dragGhost.animate()
+            .translationX(destX).translationY(destY)
+            .scaleX(destScale).scaleY(destScale)
+            .alpha(if (fade) 0f else 1f)
+            .setDuration(180)
+            .withEndAction { finishDrag() }
+            .start()
+    }
+
+    private fun finishDrag() {
+        dragLayer.visibility = View.GONE
+        dragGhost.setImageDrawable(null)
+        dragItem = null
+        dragTarget = null
+        homeAdapter.notifyDataSetChanged()
+        updateDots(pager.currentItem)
+    }
+
+    private fun updateResize(rawX: Float, rawY: Float) {
+        val item = touchItem ?: return
+        val pv = currentPageView() ?: return
+        val cw = pv.cellW()
+        val ch = pv.cellH()
+        if (cw <= 0f || ch <= 0f) return
+        val p = toPage(pv, rawX, rawY)
+        val pc = floor((p.x - pv.pad) / cw).toInt().coerceIn(0, store.cols - 1)
+        val pr = floor((p.y - pv.pad) / ch).toInt().coerceIn(0, store.rows - 1)
+
+        var c0 = item.col
+        var r0 = item.row
+        var c1 = item.col + item.spanX - 1
+        var r1 = item.row + item.spanY - 1
+        when (resizeCorner) {
+            0 -> {
+                c0 = min(pc, c1)
+                r0 = min(pr, r1)
+            }
+            1 -> {
+                c1 = max(pc, c0)
+                r0 = min(pr, r1)
+            }
+            2 -> {
+                c0 = min(pc, c1)
+                r1 = max(pr, r0)
+            }
+            else -> {
+                c1 = max(pc, c0)
+                r1 = max(pr, r0)
+            }
+        }
+        val sx = c1 - c0 + 1
+        val sy = r1 - r0 + 1
+        val small = item.type == ItemType.APP || item.type == ItemType.FOLDER
+        val maxX = if (small) 2 else store.cols
+        val maxY = if (small) 2 else store.rows
+        if (sx > maxX || sy > maxY) return
+        if (sx == item.spanX && sy == item.spanY && c0 == item.col && r0 == item.row) return
+        if (!store.isFree(item.page, c0, r0, sx, sy, item)) return
+
+        item.col = c0
+        item.row = r0
+        item.spanX = sx
+        item.spanY = sy
+        homeAdapter.notifyItemChanged(item.page)
     }
 
     // ================= Батарея =================
@@ -1049,14 +1786,7 @@ class MainActivity : Activity() {
         }
     }
 
-    // ================= Виджеты Android =================
-
-    private fun readWidgetIds(): List<Int> =
-        prefs.getString(KEY_WIDGETS, "").orEmpty().split(",").mapNotNull { it.toIntOrNull() }
-
-    private fun writeWidgetIds(ids: List<Int>) {
-        prefs.edit().putString(KEY_WIDGETS, ids.joinToString(",")).apply()
-    }
+    // ================= Виджеты =================
 
     private fun widgetLabel(p: AppWidgetProviderInfo): String = try {
         p.loadLabel(packageManager)
@@ -1077,17 +1807,28 @@ class MainActivity : Activity() {
         } catch (e: Exception) {
             emptyList()
         }
-        if (providers.isEmpty()) {
-            toast(R.string.no_widgets)
-            return
+        val entries = ArrayList<WidgetEntry>()
+        entries.add(WidgetEntry.Header(getString(R.string.clock_widgets)))
+        for (style in 0 until ClockWidgetView.STYLE_COUNT) entries.add(WidgetEntry.Clock(style))
+        if (providers.isNotEmpty()) {
+            entries.add(WidgetEntry.Header(getString(R.string.app_widgets)))
+            providers
+                .map { WidgetEntry.Provider(it, widgetLabel(it), widgetApp(it)) }
+                .sortedBy { it.label.lowercase() }
+                .forEach { entries.add(it) }
         }
-        val entries = providers
-            .map { Triple(widgetLabel(it), widgetApp(it), it) }
-            .sortedBy { it.first.lowercase() }
-        sheet.show(
-            getString(R.string.widgets),
-            entries.map { it.first to it.second }
-        ) { index -> startAddWidget(entries[index].third) }
+        widgetSheet.show(getString(R.string.widgets), entries) { entry ->
+            when (entry) {
+                is WidgetEntry.Clock -> addClockWidget(entry.style)
+                is WidgetEntry.Provider -> startAddWidget(entry.info)
+                else -> {}
+            }
+        }
+    }
+
+    private fun addClockWidget(style: Int) {
+        val sx = if (style == 2) 4 else 2
+        placeNewItem(ItemType.CLOCK, sx, 2) { it.clockStyle = style }
     }
 
     private fun startAddWidget(provider: AppWidgetProviderInfo) {
@@ -1096,7 +1837,6 @@ class MainActivity : Activity() {
             if (widgetManager.bindAppWidgetIdIfAllowed(id, provider.provider)) {
                 configureOrAdd(id)
             } else {
-                // Системное окно с запросом разрешения на виджет
                 pendingWidgetId = id
                 val intent = Intent(AppWidgetManager.ACTION_APPWIDGET_BIND)
                     .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id)
@@ -1118,61 +1858,27 @@ class MainActivity : Activity() {
                 )
             } catch (e: Exception) {
                 pendingWidgetId = -1
-                addWidget(id)
+                finishAddWidget(id)
             }
         } else {
-            addWidget(id)
+            finishAddWidget(id)
         }
     }
 
-    private fun addWidget(id: Int) {
-        writeWidgetIds(readWidgetIds() + id)
-        pagesAdapter.refreshWidgets()
-        pager.setCurrentItem(0, true)
-    }
-
-    private fun removeWidget(id: Int) {
-        writeWidgetIds(readWidgetIds() - id)
-        widgetViews.remove(id)?.let { (it.parent as? ViewGroup)?.removeView(it) }
-        try { widgetHost.deleteAppWidgetId(id) } catch (e: Exception) { /* ignore */ }
-        pagesAdapter.refreshWidgets()
-    }
-
-    // Заполняем страницу виджетов (вызывается из PagesAdapter)
-    private fun bindWidgets(container: LinearLayout) {
-        container.removeAllViews()
-        val ids = readWidgetIds()
-        val valid = ArrayList<Int>()
-        for (id in ids) {
-            val info = try { widgetManager.getAppWidgetInfo(id) } catch (e: Exception) { null }
-            if (info == null) {
-                try { widgetHost.deleteAppWidgetId(id) } catch (e: Exception) { /* ignore */ }
-                widgetViews.remove(id)
-                continue
-            }
-            valid.add(id)
-            val view = widgetViews.getOrPut(id) { createWidgetView(id, info) }
-            (view.parent as? ViewGroup)?.removeView(view)
-
-            val height = maxOf(info.minHeight, dp(110).toInt())
-            val card = FrameLayout(this)
-            card.addView(
-                view,
-                FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, height)
-            )
-            val removeParams = FrameLayout.LayoutParams(
-                dp(28).toInt(), dp(28).toInt(), Gravity.TOP or Gravity.END
-            )
-            removeParams.setMargins(0, dp(6).toInt(), dp(6).toInt(), 0)
-            card.addView(removeButton(id), removeParams)
-
-            val cardParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            )
-            cardParams.topMargin = dp(12).toInt()
-            container.addView(card, cardParams)
+    private fun finishAddWidget(id: Int) {
+        val info = try { widgetManager.getAppWidgetInfo(id) } catch (e: Exception) { null }
+        if (info == null) {
+            toast(R.string.widget_failed)
+            return
         }
-        if (valid.size != ids.size) writeWidgetIds(valid)
+        val pv = currentPageView()
+        val cw = if (pv != null && pv.width > 0) pv.cellW()
+        else resources.displayMetrics.widthPixels.toFloat() / store.cols
+        val ch = if (pv != null && pv.height > 0) pv.cellH()
+        else resources.displayMetrics.heightPixels * 0.5f / store.rows
+        val sx = ceil(info.minWidth / cw).toInt().coerceIn(1, store.cols)
+        val sy = ceil(info.minHeight / ch).toInt().coerceIn(1, store.rows)
+        placeNewItem(ItemType.WIDGET, sx, sy) { it.widgetId = id }
     }
 
     private fun createWidgetView(id: Int, info: AppWidgetProviderInfo): AppWidgetHostView {
@@ -1191,18 +1897,6 @@ class MainActivity : Activity() {
         return view
     }
 
-    private fun removeButton(id: Int): View {
-        val button = TextView(this)
-        button.text = "✕"
-        button.gravity = Gravity.CENTER
-        button.setTextColor(0xFFFFFFFF.toInt())
-        button.textSize = 12f
-        button.setBackgroundResource(R.drawable.bg_badge)
-        button.contentDescription = getString(R.string.remove_widget)
-        button.setOnClickListener { removeWidget(id) }
-        return button
-    }
-
     // ================= Мелочи =================
 
     private fun dp(v: Int): Float = v * resources.displayMetrics.density
@@ -1215,7 +1909,8 @@ class MainActivity : Activity() {
         private const val KEY_WIDGETS = "widgets"
         private const val KEY_PENDING_WIDGET = "pending_widget"
         private const val DOCK_SIZE = 4
-        private const val HOME_PAGE = 1 // страница 0 — виджеты
+        private const val ROWS = 5
+        private const val HOME_PAGE = 0
         private const val HOST_ID = 1024
         private const val EDIT_HOLD_MS = 900L
         private const val REQ_BIND = 1

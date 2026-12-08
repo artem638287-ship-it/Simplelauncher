@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Мой лаунчер</string>
+    <string name="app_name">SimpleLauncher</string>
     <string name="library_hint">Библиотека приложений</string>
     <string name="no_results">Ничего не найдено</string>
     <string name="done">Готово</string>
@@ -20,6 +20,8 @@
     <string name="edit_home">Изменить экран «Домой»</string>
     <string name="remove_from_home">Убрать с экрана «Домой»</string>
     <string name="remove_from_dock">Убрать из Дока</string>
+    <string name="remove_from_folder">Убрать из папки</string>
+    <string name="delete_folder">Удалить папку</string>
     <string name="add_to_home">Добавить на экран «Домой»</string>
     <string name="add_to_dock">Добавить в Док</string>
     <string name="app_info">О приложении</string>
@@ -29,15 +31,16 @@
     <string name="already_added">Уже добавлено</string>
     <string name="dock_full">Док заполнен: максимум 4 приложения</string>
     <string name="cannot_open">Не удалось открыть</string>
+    <string name="folder_default">Папка</string>
 
-    <string name="empty_hint">Смахните вверх — библиотека приложений.\nУдерживайте экран — редактор.\nСмахните вправо — виджеты.</string>
+    <string name="empty_hint">Смахните вверх — библиотека приложений.\nУдерживайте экран — редактор.</string>
     <string name="battery">🔋 %1$d%%</string>
     <string name="battery_charging">⚡ %1$d%%</string>
 
     <string name="wallpaper">Обои</string>
-    <string name="add_widget_btn">+ Добавить виджет</string>
     <string name="widgets">Виджеты</string>
-    <string name="remove_widget">Убрать виджет</string>
+    <string name="clock_widgets">Часы</string>
+    <string name="app_widgets">Виджеты приложений</string>
     <string name="no_widgets">Виджеты не найдены</string>
     <string name="widget_failed">Не удалось добавить виджет</string>
     <string name="wallpaper_setting">Устанавливаю обои…</string>
@@ -45,10 +48,13 @@
     <string name="wallpaper_failed">Не удалось установить обои</string>
 
     <string name="chip_labels">Подписи: %1$s</string>
-    <string name="chip_header">Часы: %1$s</string>
+    <string name="chip_header">Часы вверху: %1$s</string>
     <string name="chip_text">Текст: %1$s</string>
     <string name="chip_size">Иконки: %1$s</string>
     <string name="chip_grid">Сетка: %1$d×%2$d</string>
+    <string name="chip_clock_style">Стиль: %1$s</string>
+    <string name="chip_clock_font">Шрифт: %1$s</string>
+    <string name="chip_clock_color">Цвет: %1$s</string>
     <string name="size_small">маленькие</string>
     <string name="size_medium">средние</string>
     <string name="size_large">большие</string>
@@ -56,4 +62,29 @@
     <string name="off">выкл</string>
     <string name="color_white">белый</string>
     <string name="color_dark">тёмный</string>
+
+    <string-array name="clock_styles">
+        <item>Цифровые</item>
+        <item>Аналоговые</item>
+        <item>Минимал</item>
+    </string-array>
+    <string-array name="clock_fonts">
+        <item>Тонкий</item>
+        <item>Лёгкий</item>
+        <item>Обычный</item>
+        <item>Средний</item>
+        <item>Жирный</item>
+        <item>Узкий</item>
+        <item>С засечками</item>
+        <item>Casual</item>
+        <item>Рукописный</item>
+        <item>Моно</item>
+    </string-array>
+    <string-array name="clock_colors">
+        <item>Белый</item>
+        <item>Тёмный</item>
+        <item>Голубой</item>
+        <item>Розовый</item>
+        <item>Жёлтый</item>
+    </string-array>
 </resources>
