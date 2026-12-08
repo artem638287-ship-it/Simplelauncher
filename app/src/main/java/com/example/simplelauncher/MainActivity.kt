@@ -46,6 +46,7 @@ import android.widget.Toast
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import androidx.viewpager2.widget.ViewPager2
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import kotlin.math.abs
@@ -104,6 +105,8 @@ class MainActivity : Activity() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val executor: ExecutorService = Executors.newSingleThreadExecutor()
     private val widgetViews = HashMap<Int, AppWidgetHostView>()
+    private val iconCache = ConcurrentHashMap<ComponentName, AppInfo>()
+    private val reloadRunnable = Runnable { loadApps() }
 
     private var allApps: List<AppInfo> = emptyList()
     private var desktopEmpty = true
@@ -123,7 +126,12 @@ class MainActivity : Activity() {
 
     private val packageReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            loadApps()
+            // Сбрасываем кэш иконок только у изменившегося приложения
+            val pkg = intent.data?.schemeSpecificPart
+            if (pkg != null) iconCache.keys.removeAll { it.packageName == pkg }
+            // Несколько событий подряд (установка) собираем в одну перезагрузку
+            mainHandler.removeCallbacks(reloadRunnable)
+            mainHandler.postDelayed(reloadRunnable, 400)
         }
     }
 
@@ -271,7 +279,7 @@ class MainActivity : Activity() {
             sheetOpen = open
             updateBlur()
         }
-        launchAnimator = LaunchAnimator(root, findViewById(R.id.launchOverlay), findViewById(R.id.launchIcon))
+        launchAnimator = LaunchAnimator(root, findViewById(R.id.launchOverlay))
     }
 
     private fun setupEditor() {
@@ -491,17 +499,25 @@ class MainActivity : Activity() {
         for (ri in queryIntent(launcherIntent, 0)) {
             val info = ri.activityInfo ?: continue
             if (info.packageName == packageName) continue
+            val component = ComponentName(info.packageName, info.name)
+            // Иконка уже была обработана раньше — берём из кэша
+            val cached = iconCache[component]
+            if (cached != null) {
+                result.add(cached)
+                continue
+            }
             try {
                 val bitmap = IconFactory.build(ri.loadIcon(pm))
-                result.add(
-                    AppInfo(
-                        label = ri.loadLabel(pm).toString(),
-                        component = ComponentName(info.packageName, info.name),
-                        icon = BitmapDrawable(res, bitmap),
-                        category = AppCategory.of(info.applicationInfo),
-                        color = IconFactory.averageColor(bitmap)
-                    )
+                val color = IconFactory.averageColor(bitmap)
+                val app = AppInfo(
+                    label = ri.loadLabel(pm).toString(),
+                    component = component,
+                    icon = BitmapDrawable(res, IconFactory.toHardware(bitmap)),
+                    category = AppCategory.of(info.applicationInfo),
+                    color = color
                 )
+                iconCache[component] = app
+                result.add(app)
             } catch (e: Exception) {
                 // Одно сломанное приложение не должно ронять лаунчер
             }
@@ -562,33 +578,42 @@ class MainActivity : Activity() {
     private fun resolve(list: List<ComponentName>): List<AppInfo> =
         list.mapNotNull { c -> allApps.firstOrNull { it.component == c } }
 
-    private fun refresh() {
+    private fun refresh(force: Boolean = false) {
         val desktop = resolve(readList(KEY_PINNED))
         desktopEmpty = desktop.isEmpty()
-        pagesAdapter.submit(desktop)
-        dockAdapter.submit(resolve(readList(KEY_DOCK)))
+        pagesAdapter.submit(desktop, force)
+        dockAdapter.submit(resolve(readList(KEY_DOCK)), force)
         updateDots(pager.currentItem)
         updateHint(pager.currentItem)
-        applyFilter()
+        applyFilter(force)
     }
 
     private fun updateDots(current: Int) {
         val count = pagesAdapter.itemCount
-        dotsBar.removeAllViews()
         if (count <= 1) {
+            dotsBar.removeAllViews()
             dotsBar.visibility = View.INVISIBLE
             return
         }
         dotsBar.visibility = View.VISIBLE
-        val size = dp(7).toInt()
-        val margin = dp(4).toInt()
+        // Точки пересоздаём только если изменилось число страниц
+        if (dotsBar.childCount != count) {
+            dotsBar.removeAllViews()
+            val size = dp(7).toInt()
+            val margin = dp(4).toInt()
+            for (i in 0 until count) {
+                val dot = View(this)
+                dot.setBackgroundResource(R.drawable.bg_dot)
+                val params = LinearLayout.LayoutParams(size, size)
+                params.setMargins(margin, 0, margin, 0)
+                dotsBar.addView(dot, params)
+            }
+        }
         for (i in 0 until count) {
-            val dot = View(this)
-            dot.setBackgroundResource(R.drawable.bg_dot)
-            dot.alpha = if (i == current) 1f else 0.35f
-            val params = LinearLayout.LayoutParams(size, size)
-            params.setMargins(margin, 0, margin, 0)
-            dotsBar.addView(dot, params)
+            dotsBar.getChildAt(i).animate()
+                .alpha(if (i == current) 1f else 0.35f)
+                .setDuration(150)
+                .start()
         }
     }
 
@@ -631,6 +656,7 @@ class MainActivity : Activity() {
             if (start + i < all.size) all[start + i] = list[i].component
         }
         saveList(KEY_PINNED, all)
+        pagesAdapter.syncPage(page, list)
     }
 
     // Первый запуск: на экране базовые приложения, в доке — главные
@@ -694,7 +720,7 @@ class MainActivity : Activity() {
         categoryAdapter.submit(items)
     }
 
-    private fun applyFilter() {
+    private fun applyFilter(force: Boolean = false) {
         val q = search.text.toString().trim().lowercase()
         if (q.isEmpty()) {
             categoryGrid.visibility = View.VISIBLE
@@ -704,7 +730,7 @@ class MainActivity : Activity() {
         }
         if (categoryPanel.visibility == View.VISIBLE) categoryPanel.visibility = View.GONE
         val results = allApps.filter { it.label.lowercase().contains(q) }
-        searchAdapter.submit(results)
+        searchAdapter.submit(results, force)
         categoryGrid.visibility = View.GONE
         searchGrid.visibility = if (results.isEmpty()) View.GONE else View.VISIBLE
         noResults.visibility = if (results.isEmpty()) View.VISIBLE else View.GONE
@@ -753,7 +779,7 @@ class MainActivity : Activity() {
     private fun openCategory(item: CategoryItem) {
         hideKeyboard()
         categoryTitle.text = item.title
-        categoryAppsAdapter.submit(item.apps)
+        categoryAppsAdapter.submit(item.apps, true)
         categoryPanel.animate().cancel()
         categoryPanel.alpha = 0f
         categoryPanel.scaleX = 0.94f
@@ -937,7 +963,7 @@ class MainActivity : Activity() {
     private fun afterStyleChange() {
         applyColors()
         updateChips()
-        refresh()
+        refresh(true)
     }
 
     private fun applyColors() {

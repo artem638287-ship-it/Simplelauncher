@@ -22,6 +22,7 @@ class PagesAdapter(
 ) : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
 
     private var pages: List<List<AppInfo>> = listOf(emptyList())
+    private var styleVersion = 0
 
     var editMode: Boolean = false
         set(value) {
@@ -33,10 +34,26 @@ class PagesAdapter(
 
     val pageSize: Int get() = config.columns * ROWS
 
-    fun submit(apps: List<AppInfo>) {
-        pages = apps.chunked(pageSize).ifEmpty { listOf(emptyList()) }
-        notifyDataSetChanged()
+    /** force = true нужен после смены настроек вида (размер иконок, подписи, сетка). */
+    fun submit(apps: List<AppInfo>, force: Boolean = false) {
+        val newPages = apps.chunked(pageSize).ifEmpty { listOf(emptyList()) }
+        if (force) styleVersion++
+        val same = !force && newPages.size == pages.size &&
+            newPages.indices.all { i -> samePage(newPages[i], pages[i]) }
+        pages = newPages
+        if (!same) notifyDataSetChanged()
     }
+
+    /** Запоминаем новый порядок после перетаскивания, чтобы он не откатился. */
+    fun syncPage(page: Int, list: List<AppInfo>) {
+        if (page < 0 || page >= pages.size) return
+        val copy = pages.toMutableList()
+        copy[page] = ArrayList(list)
+        pages = copy
+    }
+
+    private fun samePage(a: List<AppInfo>, b: List<AppInfo>): Boolean =
+        a.size == b.size && a.indices.all { a[it] === b[it] }
 
     fun refreshWidgets() = notifyItemChanged(0)
 
@@ -45,7 +62,9 @@ class PagesAdapter(
         val addButton: View = view.findViewById(R.id.addWidget)
     }
 
-    class PageVH(val grid: RecyclerView, val adapter: AppAdapter) : RecyclerView.ViewHolder(grid)
+    class PageVH(val grid: RecyclerView, val adapter: AppAdapter) : RecyclerView.ViewHolder(grid) {
+        var appliedVersion = -1
+    }
 
     override fun getItemViewType(position: Int) = if (position == 0) TYPE_WIDGETS else TYPE_APPS
 
@@ -67,6 +86,7 @@ class PagesAdapter(
             clipToPadding = false
             clipChildren = false
             setHasFixedSize(true)
+            setItemViewCacheSize(8)
             val pad = (12 * resources.displayMetrics.density).toInt()
             setPadding(pad, pad, pad, pad)
         }
@@ -88,7 +108,9 @@ class PagesAdapter(
                 holder.grid.tag = position - 1
                 (holder.grid.layoutManager as GridLayoutManager).spanCount = config.columns
                 holder.adapter.editMode = editMode
-                holder.adapter.submit(pages[position - 1])
+                val force = holder.appliedVersion != styleVersion
+                holder.appliedVersion = styleVersion
+                holder.adapter.submit(pages[position - 1], force)
             }
         }
     }

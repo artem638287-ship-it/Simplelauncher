@@ -13,6 +13,7 @@ import android.view.animation.DecelerateInterpolator
 import android.view.animation.OvershootInterpolator
 import android.widget.ImageView
 import android.widget.TextView
+import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.ItemTouchHelper
 import androidx.recyclerview.widget.RecyclerView
 
@@ -95,9 +96,24 @@ class AppAdapter(
             }
         }
 
-    fun submit(list: List<AppInfo>) {
-        items = ArrayList(list)
-        notifyDataSetChanged()
+    /** Обновляет только изменившиеся иконки. force = true — перерисовать всё. */
+    fun submit(list: List<AppInfo>, force: Boolean = false) {
+        val old = items
+        val updated = ArrayList(list)
+        items = updated
+        if (force || old.isEmpty()) {
+            notifyDataSetChanged()
+            return
+        }
+        val diff = DiffUtil.calculateDiff(object : DiffUtil.Callback() {
+            override fun getOldListSize() = old.size
+            override fun getNewListSize() = updated.size
+            override fun areItemsTheSame(oldPos: Int, newPos: Int) =
+                old[oldPos].component == updated[newPos].component
+            override fun areContentsTheSame(oldPos: Int, newPos: Int) =
+                old[oldPos] === updated[newPos]
+        })
+        diff.dispatchUpdatesTo(this)
     }
 
     fun moveItem(from: Int, to: Int) {

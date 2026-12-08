@@ -3,26 +3,22 @@ package com.example.simplelauncher
 import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
-import android.graphics.Rect
-import android.graphics.drawable.GradientDrawable
+import android.graphics.RectF
 import android.view.View
-import android.view.animation.DecelerateInterpolator
-import android.widget.FrameLayout
-import android.widget.ImageView
+import android.view.animation.PathInterpolator
 
 /**
  * Анимация запуска как на iPhone: из иконки вырастает цветной скруглённый
  * прямоугольник на весь экран. При возврате он сжимается обратно в иконку.
  */
 class LaunchAnimator(
-    private val root: FrameLayout,
-    private val overlay: FrameLayout,
-    private val icon: ImageView
+    private val root: View,
+    private val overlay: ExpandView
 ) {
     private var animator: ValueAnimator? = null
-    private val rect = Rect()
+    private val from = RectF()
     private var startRadius = 0f
-    private val background = GradientDrawable()
+    private var iconSize = 0f
 
     val isShowing: Boolean get() = overlay.visibility == View.VISIBLE
 
@@ -33,32 +29,26 @@ class LaunchAnimator(
         root.getLocationOnScreen(rootLoc)
         val srcLoc = IntArray(2)
         source.getLocationOnScreen(srcLoc)
-        val left = srcLoc[0] - rootLoc[0]
-        val top = srcLoc[1] - rootLoc[1]
-        rect.set(left, top, left + source.width, top + source.height)
+        val left = (srcLoc[0] - rootLoc[0]).toFloat()
+        val top = (srcLoc[1] - rootLoc[1]).toFloat()
+        from.set(left, top, left + source.width, top + source.height)
         startRadius = source.width * 0.2237f
+        iconSize = source.width.toFloat()
 
-        background.setColor(app.color)
-        overlay.background = background
-        icon.setImageDrawable(app.icon)
-        val iconLp = icon.layoutParams as FrameLayout.LayoutParams
-        iconLp.width = source.width
-        iconLp.height = source.height
-        icon.layoutParams = iconLp
-        icon.alpha = 1f
+        overlay.setStyle(app.color, app.icon)
         overlay.alpha = 1f
-        applyFrame(0f)
+        render(0f, 1f)
         overlay.visibility = View.VISIBLE
 
         var launched = false
         val anim = ValueAnimator.ofFloat(0f, 1f)
-        anim.duration = 380
-        anim.interpolator = DecelerateInterpolator(1.8f)
+        anim.duration = 440
+        // Быстрый старт и мягкая остановка, как у системных анимаций
+        anim.interpolator = PathInterpolator(0.05f, 0.7f, 0.1f, 1f)
         anim.addUpdateListener {
             val t = it.animatedValue as Float
-            applyFrame(t)
-            icon.alpha = (1f - t * 2.2f).coerceAtLeast(0f)
-            if (!launched && t >= 0.3f) {
+            render(t, (1f - t * 2.2f).coerceAtLeast(0f))
+            if (!launched && it.animatedFraction >= 0.3f) {
                 launched = true
                 onReady()
             }
@@ -72,12 +62,11 @@ class LaunchAnimator(
         animator?.cancel()
         var cancelled = false
         val anim = ValueAnimator.ofFloat(1f, 0f)
-        anim.duration = 340
-        anim.interpolator = DecelerateInterpolator(1.6f)
+        anim.duration = 380
+        anim.interpolator = PathInterpolator(0.2f, 0f, 0f, 1f)
         anim.addUpdateListener {
             val t = it.animatedValue as Float
-            applyFrame(t)
-            icon.alpha = ((0.6f - t) / 0.6f).coerceIn(0f, 1f)
+            render(t, ((0.6f - t) / 0.6f).coerceIn(0f, 1f))
             overlay.alpha = (t / 0.35f).coerceIn(0f, 1f)
         }
         anim.addListener(object : AnimatorListenerAdapter() {
@@ -104,18 +93,16 @@ class LaunchAnimator(
         overlay.alpha = 1f
     }
 
-    private fun applyFrame(t: Float) {
-        val left = lerp(rect.left.toFloat(), 0f, t)
-        val top = lerp(rect.top.toFloat(), 0f, t)
-        val right = lerp(rect.right.toFloat(), root.width.toFloat(), t)
-        val bottom = lerp(rect.bottom.toFloat(), root.height.toFloat(), t)
-        val lp = overlay.layoutParams as FrameLayout.LayoutParams
-        lp.leftMargin = left.toInt()
-        lp.topMargin = top.toInt()
-        lp.width = (right - left).toInt()
-        lp.height = (bottom - top).toInt()
-        overlay.layoutParams = lp
-        background.cornerRadius = lerp(startRadius, 0f, t)
+    private fun render(t: Float, iconAlpha: Float) {
+        overlay.update(
+            lerp(from.left, 0f, t),
+            lerp(from.top, 0f, t),
+            lerp(from.right, root.width.toFloat(), t),
+            lerp(from.bottom, root.height.toFloat(), t),
+            lerp(startRadius, 0f, t),
+            iconAlpha,
+            iconSize
+        )
     }
 
     private fun lerp(a: Float, b: Float, t: Float) = a + (b - a) * t
