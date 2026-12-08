@@ -1,8 +1,8 @@
 package com.example.simplelauncher
 
+import android.animation.ValueAnimator
 import android.app.Activity
 import android.app.ActivityOptions
-import android.app.AlertDialog
 import android.app.WallpaperManager
 import android.appwidget.AppWidgetHost
 import android.appwidget.AppWidgetHostView
@@ -16,28 +16,29 @@ import android.content.IntentFilter
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.content.pm.ResolveInfo
-import android.content.res.ColorStateList
+import android.graphics.drawable.BitmapDrawable
 import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.AlarmClock
 import android.provider.MediaStore
 import android.provider.Settings
 import android.text.Editable
 import android.text.TextWatcher
-import android.view.Gravity
 import android.view.GestureDetector
+import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
-import android.view.animation.AccelerateInterpolator
 import android.view.animation.DecelerateInterpolator
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import android.widget.FrameLayout
-import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
@@ -57,32 +58,68 @@ class MainActivity : Activity() {
     private lateinit var widgetManager: AppWidgetManager
     private lateinit var widgetHost: AppWidgetHost
 
+    // Рабочий стол
+    private lateinit var root: FrameLayout
     private lateinit var home: View
     private lateinit var header: View
     private lateinit var clockView: TextView
     private lateinit var dateView: TextView
-    private lateinit var settingsBtn: ImageView
-    private lateinit var pager: ViewPager2
-    private lateinit var pagesAdapter: PagesAdapter
-    private lateinit var dockAdapter: AppAdapter
-    private lateinit var drawerAdapter: AppAdapter
-    private lateinit var dots: TextView
-    private lateinit var emptyHint: TextView
-    private lateinit var drawer: View
-    private lateinit var search: EditText
     private lateinit var batteryText: TextView
     private lateinit var batteryBar: ProgressBar
+    private lateinit var pager: ViewPager2
+    private lateinit var dotsBar: LinearLayout
+    private lateinit var emptyHint: TextView
+    private lateinit var dock: View
+
+    // Редактор
+    private lateinit var editTopBar: View
+    private lateinit var editPanel: View
+    private lateinit var chipLabels: TextView
+    private lateinit var chipHeader: TextView
+    private lateinit var chipText: TextView
+    private lateinit var chipSize: TextView
+    private lateinit var chipGrid: TextView
+
+    // Библиотека приложений
+    private lateinit var drawer: View
+    private lateinit var search: EditText
+    private lateinit var categoryGrid: RecyclerView
+    private lateinit var searchGrid: RecyclerView
+    private lateinit var noResults: View
+    private lateinit var categoryPanel: View
+    private lateinit var categoryTitle: TextView
+    private lateinit var categoryApps: RecyclerView
+
+    private lateinit var pagesAdapter: PagesAdapter
+    private lateinit var dockAdapter: AppAdapter
+    private lateinit var categoryAdapter: CategoryAdapter
+    private lateinit var searchAdapter: AppAdapter
+    private lateinit var categoryAppsAdapter: AppAdapter
+
+    private lateinit var contextMenu: AppContextMenu
+    private lateinit var sheet: ListSheet
+    private lateinit var launchAnimator: LaunchAnimator
     private lateinit var gestures: GestureDetector
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val executor: ExecutorService = Executors.newSingleThreadExecutor()
     private val widgetViews = HashMap<Int, AppWidgetHostView>()
-    private var menuDialog: AlertDialog? = null
+
     private var allApps: List<AppInfo> = emptyList()
     private var desktopEmpty = true
     private var pendingWidgetId = -1
+    private var editMode = false
+    private var libraryOpen = false
+    private var menuOpen = false
+    private var sheetOpen = false
+    private var blurSupported = false
+    private var currentBlur = 0
+    private var blurAnimator: ValueAnimator? = null
     private var packageReceiverRegistered = false
     private var batteryReceiverRegistered = false
+    private var touchSlop = 0
+    private var downX = 0f
+    private var downY = 0f
 
     private val packageReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -103,7 +140,14 @@ class MainActivity : Activity() {
         }
     }
 
-    // ---------- Жизненный цикл ----------
+    // Долгое нажатие (~1 с) на пустом месте открывает редактор
+    private val editRunnable = Runnable {
+        if (!editMode && !libraryOpen && !menuOpen && !sheetOpen && !launchAnimator.isShowing) {
+            enterEditMode()
+        }
+    }
+
+    // ================= Жизненный цикл =================
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -111,31 +155,72 @@ class MainActivity : Activity() {
         prefs = getSharedPreferences("launcher", MODE_PRIVATE)
         config = LauncherConfig(prefs)
         pendingWidgetId = savedInstanceState?.getInt(KEY_PENDING_WIDGET, -1) ?: -1
+        touchSlop = ViewConfiguration.get(this).scaledTouchSlop
+        blurSupported = Build.VERSION.SDK_INT >= 31 && windowManager.isCrossWindowBlurEnabled
 
-        // applicationContext, чтобы виджеты не держали ссылку на Activity
         widgetManager = AppWidgetManager.getInstance(applicationContext)
         widgetHost = AppWidgetHost(applicationContext, HOST_ID)
 
+        bindViews()
+        setupHome()
+        setupLibrary()
+        setupOverlays()
+        setupEditor()
+        setupGestures()
+
+        val filter = IntentFilter(Intent.ACTION_PACKAGE_ADDED).apply {
+            addAction(Intent.ACTION_PACKAGE_REMOVED)
+            addAction(Intent.ACTION_PACKAGE_CHANGED)
+            addDataScheme("package")
+        }
+        registerSystemReceiver(packageReceiver, filter)
+        packageReceiverRegistered = true
+
+        applyColors()
+        loadApps()
+    }
+
+    private fun bindViews() {
+        root = findViewById(R.id.root)
         home = findViewById(R.id.home)
         header = findViewById(R.id.header)
         clockView = findViewById(R.id.clock)
         dateView = findViewById(R.id.date)
-        settingsBtn = findViewById(R.id.settingsBtn)
-        pager = findViewById(R.id.pager)
-        dots = findViewById(R.id.dots)
-        emptyHint = findViewById(R.id.emptyHint)
-        drawer = findViewById(R.id.drawer)
-        search = findViewById(R.id.search)
         batteryText = findViewById(R.id.batteryText)
         batteryBar = findViewById(R.id.batteryBar)
+        pager = findViewById(R.id.pager)
+        dotsBar = findViewById(R.id.dotsBar)
+        emptyHint = findViewById(R.id.emptyHint)
+        dock = findViewById(R.id.dock)
 
-        // Рабочий стол: страница виджетов + страницы с иконками
-        pagesAdapter = PagesAdapter(config, ::launch, ::showDesktopMenu, ::bindWidgets, ::showWidgetPicker)
+        editTopBar = findViewById(R.id.editTopBar)
+        editPanel = findViewById(R.id.editPanel)
+        chipLabels = findViewById(R.id.chipLabels)
+        chipHeader = findViewById(R.id.chipHeader)
+        chipText = findViewById(R.id.chipText)
+        chipSize = findViewById(R.id.chipSize)
+        chipGrid = findViewById(R.id.chipGrid)
+
+        drawer = findViewById(R.id.drawer)
+        search = findViewById(R.id.search)
+        categoryGrid = findViewById(R.id.categoryGrid)
+        searchGrid = findViewById(R.id.searchGrid)
+        noResults = findViewById(R.id.noResults)
+        categoryPanel = findViewById(R.id.categoryPanel)
+        categoryTitle = findViewById(R.id.categoryTitle)
+        categoryApps = findViewById(R.id.categoryApps)
+    }
+
+    private fun setupHome() {
+        pagesAdapter = PagesAdapter(
+            config, ::launch, ::showDesktopMenu, ::removeFromDesktop,
+            ::onPageReordered, ::bindWidgets, ::showWidgetPicker
+        )
         pager.adapter = pagesAdapter
         pager.setCurrentItem(HOME_PAGE, false)
         pager.registerOnPageChangeCallback(pageCallback)
 
-        // Плавный переход между страницами: соседние страницы чуть уменьшаются и бледнеют
+        // Плавный переход между страницами
         pager.setPageTransformer { page, position ->
             val d = min(abs(position), 1f)
             page.alpha = 1f - 0.6f * d
@@ -151,44 +236,104 @@ class MainActivity : Activity() {
             adapter = dockAdapter
             isNestedScrollingEnabled = false
         }
+    }
 
-        drawerAdapter = AppAdapter(config, IconMode.DRAWER, ::launch, ::showDrawerMenu)
-        findViewById<RecyclerView>(R.id.drawerGrid).apply {
-            layoutManager = GridLayoutManager(this@MainActivity, 4)
-            adapter = drawerAdapter
-        }
+    private fun setupLibrary() {
+        drawer.setBackgroundColor(if (blurSupported) 0x73000000 else 0xF2101014.toInt())
 
-        findViewById<View>(R.id.openDrawer).setOnClickListener { openDrawer() }
-        settingsBtn.setOnClickListener { showSettings() }
+        categoryAdapter = CategoryAdapter(::openCategory, ::launch, ::showLibraryMenu)
+        categoryGrid.layoutManager = GridLayoutManager(this, 2)
+        categoryGrid.adapter = categoryAdapter
+
+        searchAdapter = AppAdapter(config, IconMode.DRAWER, ::launch, ::showLibraryMenu)
+        searchGrid.layoutManager = GridLayoutManager(this, 4)
+        searchGrid.adapter = searchAdapter
+
+        categoryAppsAdapter = AppAdapter(config, IconMode.DRAWER, ::launch, ::showLibraryMenu)
+        categoryApps.layoutManager = GridLayoutManager(this, 4)
+        categoryApps.adapter = categoryAppsAdapter
+
+        findViewById<View>(R.id.categoryBack).setOnClickListener { closeCategory() }
 
         search.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, st: Int, c: Int, a: Int) {}
             override fun onTextChanged(s: CharSequence?, st: Int, b: Int, c: Int) {}
             override fun afterTextChanged(s: Editable?) = applyFilter()
         })
+    }
 
+    private fun setupOverlays() {
+        contextMenu = AppContextMenu(findViewById(R.id.menuLayer)) { open ->
+            menuOpen = open
+            updateBlur()
+        }
+        sheet = ListSheet(findViewById(R.id.sheetLayer)) { open ->
+            sheetOpen = open
+            updateBlur()
+        }
+        launchAnimator = LaunchAnimator(root, findViewById(R.id.launchOverlay), findViewById(R.id.launchIcon))
+    }
+
+    private fun setupEditor() {
+        findViewById<View>(R.id.doneBtn).setOnClickListener { exitEditMode() }
+        findViewById<View>(R.id.plusBtn).setOnClickListener { showWidgetPicker() }
+        findViewById<View>(R.id.tileWallpaper).setOnClickListener { pickWallpaper() }
+        findViewById<View>(R.id.tileWidgets).setOnClickListener { showWidgetPicker() }
+
+        chipLabels.setOnClickListener {
+            config.showLabels = !config.showLabels
+            afterStyleChange()
+        }
+        chipHeader.setOnClickListener {
+            config.showHeader = !config.showHeader
+            afterStyleChange()
+        }
+        chipText.setOnClickListener {
+            config.darkText = !config.darkText
+            afterStyleChange()
+        }
+        chipSize.setOnClickListener {
+            config.iconSizeDp = when (config.iconSizeDp) {
+                40 -> 48
+                48 -> 52
+                else -> 40
+            }
+            afterStyleChange()
+        }
+        chipGrid.setOnClickListener {
+            config.columns = if (config.columns == 4) 5 else 4
+            afterStyleChange()
+        }
+        updateChips()
+    }
+
+    private fun setupGestures() {
         gestures = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
             override fun onFling(e1: MotionEvent?, e2: MotionEvent, vx: Float, vy: Float): Boolean {
-                if (e1 != null && !isDrawerOpen() &&
-                    e1.y - e2.y > 150 && abs(vy) > abs(vx)
-                ) {
+                if (e1 == null) return false
+                if (abs(vy) < abs(vx) * 1.2f) return false
+                val dy = e2.y - e1.y
+                if (menuOpen || sheetOpen || launchAnimator.isShowing) return false
+                if (libraryOpen) {
+                    if (dy > 160 && vy > 800) {
+                        if (isCategoryOpen()) {
+                            if (!categoryApps.canScrollVertically(-1)) {
+                                closeCategory()
+                                return true
+                            }
+                        } else if (search.text.isEmpty() && !categoryGrid.canScrollVertically(-1)) {
+                            closeDrawer()
+                            return true
+                        }
+                    }
+                } else if (!editMode && pager.currentItem != 0 && dy < -160 && vy < -600) {
+                    // Свайп вверх по рабочему столу открывает библиотеку приложений
                     openDrawer()
                     return true
                 }
                 return false
             }
         })
-
-        val filter = IntentFilter(Intent.ACTION_PACKAGE_ADDED).apply {
-            addAction(Intent.ACTION_PACKAGE_REMOVED)
-            addAction(Intent.ACTION_PACKAGE_CHANGED)
-            addDataScheme("package")
-        }
-        registerSystemReceiver(packageReceiver, filter)
-        packageReceiverRegistered = true
-
-        applyColors()
-        loadApps()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -203,8 +348,13 @@ class MainActivity : Activity() {
         )
         batteryReceiverRegistered = true
         if (sticky != null) updateBattery(sticky)
-        // Виджеты обновляются, только пока лаунчер виден
         try { widgetHost.startListening() } catch (e: Exception) { /* ignore */ }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // Вернулись из приложения: оно "сжимается" обратно в иконку
+        if (launchAnimator.isShowing) launchAnimator.close()
     }
 
     override fun onStop() {
@@ -220,10 +370,17 @@ class MainActivity : Activity() {
         super.onDestroy()
         mainHandler.removeCallbacksAndMessages(null)
         executor.shutdownNow()
+        blurAnimator?.cancel()
+        launchAnimator.cancel()
+        contextMenu.release()
+        sheet.release()
         drawer.animate().cancel()
         home.animate().cancel()
-        menuDialog?.dismiss()
-        menuDialog = null
+        dock.animate().cancel()
+        pager.animate().cancel()
+        editTopBar.animate().cancel()
+        editPanel.animate().cancel()
+        categoryPanel.animate().cancel()
         for (view in widgetViews.values) (view.parent as? ViewGroup)?.removeView(view)
         widgetViews.clear()
         pager.unregisterOnPageChangeCallback(pageCallback)
@@ -234,7 +391,7 @@ class MainActivity : Activity() {
         }
     }
 
-    // ---------- Кнопки "Домой" и "Назад" ----------
+    // ================= "Домой", "Назад", касания =================
 
     override fun onNewIntent(intent: Intent?) {
         super.onNewIntent(intent)
@@ -248,25 +405,45 @@ class MainActivity : Activity() {
     }
 
     private fun goHome() {
-        menuDialog?.dismiss()
-        if (isDrawerOpen()) closeDrawer()
+        contextMenu.hide()
+        sheet.hide()
+        exitEditMode()
+        if (libraryOpen) closeDrawer()
+        if (launchAnimator.isShowing) launchAnimator.close()
         pager.setCurrentItem(HOME_PAGE, hasWindowFocus())
     }
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
         when {
-            isDrawerOpen() -> closeDrawer()
+            contextMenu.isShowing -> contextMenu.hide()
+            sheet.isShowing -> sheet.hide()
+            editMode -> exitEditMode()
+            isCategoryOpen() -> closeCategory()
+            libraryOpen -> closeDrawer()
             pager.currentItem != HOME_PAGE -> pager.setCurrentItem(HOME_PAGE, true)
         }
     }
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
         gestures.onTouchEvent(ev)
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                downX = ev.x
+                downY = ev.y
+                mainHandler.removeCallbacks(editRunnable)
+                if (!editMode && !libraryOpen) mainHandler.postDelayed(editRunnable, EDIT_HOLD_MS)
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (abs(ev.x - downX) > touchSlop || abs(ev.y - downY) > touchSlop) {
+                    mainHandler.removeCallbacks(editRunnable)
+                }
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
+                mainHandler.removeCallbacks(editRunnable)
+        }
         return super.dispatchTouchEvent(ev)
     }
-
-    // ---------- Результаты системных окон (виджеты, обои) ----------
 
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
@@ -291,7 +468,7 @@ class MainActivity : Activity() {
         }
     }
 
-    // ---------- Загрузка приложений ----------
+    // ================= Загрузка приложений =================
 
     private fun loadApps() {
         if (executor.isShutdown) return
@@ -300,6 +477,7 @@ class MainActivity : Activity() {
             mainHandler.post {
                 if (isDestroyed || isFinishing) return@post
                 allApps = apps
+                buildCategories()
                 if (!prefs.contains(KEY_DOCK)) pinDefaults() else refresh()
             }
         }
@@ -307,16 +485,21 @@ class MainActivity : Activity() {
 
     private fun queryApps(): List<AppInfo> {
         val pm = packageManager
+        val res = applicationContext.resources
         val result = ArrayList<AppInfo>()
-        for (ri in queryLauncherActivities(pm)) {
+        val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        for (ri in queryIntent(launcherIntent, 0)) {
             val info = ri.activityInfo ?: continue
             if (info.packageName == packageName) continue
             try {
+                val bitmap = IconFactory.build(ri.loadIcon(pm))
                 result.add(
                     AppInfo(
                         label = ri.loadLabel(pm).toString(),
                         component = ComponentName(info.packageName, info.name),
-                        icon = ri.loadIcon(pm)
+                        icon = BitmapDrawable(res, bitmap),
+                        category = AppCategory.of(info.applicationInfo),
+                        color = IconFactory.averageColor(bitmap)
                     )
                 )
             } catch (e: Exception) {
@@ -326,35 +509,30 @@ class MainActivity : Activity() {
         return result.sortedBy { it.label.lowercase() }
     }
 
+    // На Android 13+ (API 33) старые методы с int-флагами устарели
     @Suppress("DEPRECATION")
-    private fun queryLauncherActivities(pm: PackageManager): List<ResolveInfo> {
-        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+    private fun queryIntent(intent: Intent, flags: Int): List<ResolveInfo> {
         return try {
             if (Build.VERSION.SDK_INT >= 33) {
-                pm.queryIntentActivities(intent, PackageManager.ResolveInfoFlags.of(0L))
+                packageManager.queryIntentActivities(
+                    intent, PackageManager.ResolveInfoFlags.of(flags.toLong())
+                )
             } else {
-                pm.queryIntentActivities(intent, 0)
+                packageManager.queryIntentActivities(intent, flags)
             }
         } catch (e: Exception) {
             emptyList()
         }
     }
 
-    @Suppress("DEPRECATION")
-    private fun resolvePackage(intent: Intent): String? {
-        return try {
-            val ri = if (Build.VERSION.SDK_INT >= 33) {
-                packageManager.resolveActivity(
-                    intent,
-                    PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_DEFAULT_ONLY.toLong())
-                )
-            } else {
-                packageManager.resolveActivity(intent, PackageManager.MATCH_DEFAULT_ONLY)
-            }
-            ri?.activityInfo?.packageName
-        } catch (e: Exception) {
-            null
+    private fun firstAppFor(intent: Intent, defaultOnly: Boolean): AppInfo? {
+        val flags = if (defaultOnly) PackageManager.MATCH_DEFAULT_ONLY else 0
+        for (ri in queryIntent(intent, flags)) {
+            val pkg = ri.activityInfo?.packageName ?: continue
+            val app = allApps.firstOrNull { it.component.packageName == pkg }
+            if (app != null) return app
         }
+        return null
     }
 
     private fun registerSystemReceiver(receiver: BroadcastReceiver, filter: IntentFilter): Intent? {
@@ -365,15 +543,19 @@ class MainActivity : Activity() {
         }
     }
 
-    // ---------- Рабочий стол и док ----------
+    // ================= Рабочий стол и док =================
 
     private fun readList(key: String): List<ComponentName> =
         prefs.getString(key, "").orEmpty()
             .split(";")
             .mapNotNull { ComponentName.unflattenFromString(it) }
 
-    private fun writeList(key: String, list: List<ComponentName>) {
+    private fun saveList(key: String, list: List<ComponentName>) {
         prefs.edit().putString(key, list.joinToString(";") { it.flattenToString() }).apply()
+    }
+
+    private fun writeList(key: String, list: List<ComponentName>) {
+        saveList(key, list)
         refresh()
     }
 
@@ -390,23 +572,34 @@ class MainActivity : Activity() {
         applyFilter()
     }
 
-    private fun applyFilter() {
-        val q = search.text.toString().trim().lowercase()
-        drawerAdapter.submit(
-            if (q.isEmpty()) allApps else allApps.filter { it.label.lowercase().contains(q) }
-        )
-    }
-
     private fun updateDots(current: Int) {
         val count = pagesAdapter.itemCount
-        dots.text = (0 until count).joinToString("  ") { if (it == current) "●" else "○" }
-        dots.visibility = if (count > 1) View.VISIBLE else View.INVISIBLE
+        dotsBar.removeAllViews()
+        if (count <= 1) {
+            dotsBar.visibility = View.INVISIBLE
+            return
+        }
+        dotsBar.visibility = View.VISIBLE
+        val size = dp(7).toInt()
+        val margin = dp(4).toInt()
+        for (i in 0 until count) {
+            val dot = View(this)
+            dot.setBackgroundResource(R.drawable.bg_dot)
+            dot.alpha = if (i == current) 1f else 0.35f
+            val params = LinearLayout.LayoutParams(size, size)
+            params.setMargins(margin, 0, margin, 0)
+            dotsBar.addView(dot, params)
+        }
     }
 
     private fun updateHint(page: Int) {
-        emptyHint.visibility =
-            if (desktopEmpty && page == HOME_PAGE) View.VISIBLE else View.GONE
+        emptyHint.visibility = if (desktopEmpty && page == HOME_PAGE) View.VISIBLE else View.GONE
     }
+
+    private fun removeFrom(key: String, app: AppInfo) =
+        writeList(key, readList(key) - app.component)
+
+    private fun removeFromDesktop(app: AppInfo) = removeFrom(KEY_PINNED, app)
 
     private fun addToDesktop(app: AppInfo) {
         val list = readList(KEY_PINNED)
@@ -430,58 +623,151 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun removeFrom(key: String, app: AppInfo) =
-        writeList(key, readList(key) - app.component)
+    // Порядок иконок после перетаскивания в режиме редактирования
+    private fun onPageReordered(page: Int, list: List<AppInfo>) {
+        val all = resolve(readList(KEY_PINNED)).map { it.component }.toMutableList()
+        val start = page * pagesAdapter.pageSize
+        for (i in list.indices) {
+            if (start + i < all.size) all[start + i] = list[i].component
+        }
+        saveList(KEY_PINNED, all)
+    }
 
+    // Первый запуск: на экране базовые приложения, в доке — главные
     private fun pinDefaults() {
-        val intents = listOf(
+        val dockApps = ArrayList<AppInfo>()
+        val dockIntents = listOf(
             Intent(Intent.ACTION_DIAL),
             Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:")),
             Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com"))
                 .addCategory(Intent.CATEGORY_BROWSABLE),
             Intent(MediaStore.ACTION_IMAGE_CAPTURE)
         )
-        val dock = mutableListOf<ComponentName>()
-        for (intent in intents) {
-            val pkg = resolvePackage(intent)
-            val app = allApps.firstOrNull { it.component.packageName == pkg }
-            if (app != null && app.component !in dock && dock.size < DOCK_SIZE) {
-                dock.add(app.component)
+        for (intent in dockIntents) {
+            val app = firstAppFor(intent, true)
+            if (app != null && dockApps.none { it.component == app.component } &&
+                dockApps.size < DOCK_SIZE
+            ) dockApps.add(app)
+        }
+
+        val desk = ArrayList<AppInfo>()
+        fun addDesk(app: AppInfo?) {
+            if (app != null &&
+                dockApps.none { it.component == app.component } &&
+                desk.none { it.component == app.component }
+            ) desk.add(app)
+        }
+
+        val categories = listOf(
+            Intent.CATEGORY_APP_GALLERY, Intent.CATEGORY_APP_CALENDAR, Intent.CATEGORY_APP_MAPS,
+            Intent.CATEGORY_APP_EMAIL, Intent.CATEGORY_APP_CALCULATOR,
+            Intent.CATEGORY_APP_CONTACTS, Intent.CATEGORY_APP_MUSIC
+        )
+        for (category in categories) {
+            addDesk(firstAppFor(Intent(Intent.ACTION_MAIN).addCategory(category), false))
+        }
+        addDesk(firstAppFor(Intent(Settings.ACTION_SETTINGS), true))
+        addDesk(firstAppFor(Intent(AlarmClock.ACTION_SHOW_ALARMS), true))
+        for (pkg in listOf("com.android.vending", "com.google.android.youtube", "com.android.chrome")) {
+            addDesk(allApps.firstOrNull { it.component.packageName == pkg })
+        }
+        if (desk.size < 4) {
+            for (app in allApps) {
+                if (desk.size >= 8) break
+                addDesk(app)
             }
         }
-        if (!prefs.contains(KEY_PINNED)) prefs.edit().putString(KEY_PINNED, "").apply()
-        writeList(KEY_DOCK, dock)
+        saveList(KEY_PINNED, desk.map { it.component })
+        writeList(KEY_DOCK, dockApps.map { it.component })
     }
 
-    // ---------- Список приложений (анимации) ----------
+    // ================= Библиотека приложений =================
 
-    private fun isDrawerOpen() = drawer.visibility == View.VISIBLE
+    private fun isCategoryOpen() = libraryOpen && categoryPanel.visibility == View.VISIBLE
 
-    private fun dp(v: Int): Float = v * resources.displayMetrics.density
+    private fun buildCategories() {
+        val groups = allApps.groupBy { it.category }
+        val items = AppCategory.values().mapNotNull { category ->
+            val apps = groups[category] ?: return@mapNotNull null
+            CategoryItem(category, getString(category.titleRes), apps)
+        }
+        categoryAdapter.submit(items)
+    }
+
+    private fun applyFilter() {
+        val q = search.text.toString().trim().lowercase()
+        if (q.isEmpty()) {
+            categoryGrid.visibility = View.VISIBLE
+            searchGrid.visibility = View.GONE
+            noResults.visibility = View.GONE
+            return
+        }
+        if (categoryPanel.visibility == View.VISIBLE) categoryPanel.visibility = View.GONE
+        val results = allApps.filter { it.label.lowercase().contains(q) }
+        searchAdapter.submit(results)
+        categoryGrid.visibility = View.GONE
+        searchGrid.visibility = if (results.isEmpty()) View.GONE else View.VISIBLE
+        noResults.visibility = if (results.isEmpty()) View.VISIBLE else View.GONE
+    }
 
     private fun openDrawer() {
+        if (libraryOpen || editMode) return
+        libraryOpen = true
         search.setText("")
+        categoryPanel.visibility = View.GONE
         drawer.animate().cancel()
         home.animate().cancel()
         drawer.alpha = 0f
-        drawer.translationY = dp(160)
+        drawer.scaleX = 1.06f
+        drawer.scaleY = 1.06f
         drawer.visibility = View.VISIBLE
-        // Рабочий стол слегка уходит вглубь, список выезжает снизу
-        home.animate().scaleX(0.92f).scaleY(0.92f).alpha(0.3f)
-            .setDuration(300).setInterpolator(DecelerateInterpolator(2f)).start()
-        drawer.animate().alpha(1f).translationY(0f)
-            .setDuration(300).setInterpolator(DecelerateInterpolator(2f)).start()
+        home.animate().scaleX(0.9f).scaleY(0.9f).alpha(0f).setDuration(320)
+            .setInterpolator(DecelerateInterpolator(2f)).start()
+        drawer.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(320)
+            .setInterpolator(DecelerateInterpolator(2f)).start()
+        home.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        updateBlur()
     }
 
     private fun closeDrawer() {
+        if (!libraryOpen) return
+        libraryOpen = false
         hideKeyboard()
+        categoryPanel.visibility = View.GONE
         drawer.animate().cancel()
         home.animate().cancel()
-        home.animate().scaleX(1f).scaleY(1f).alpha(1f)
-            .setDuration(240).setInterpolator(DecelerateInterpolator(2f)).start()
-        drawer.animate().alpha(0f).translationY(dp(160))
-            .setDuration(220).setInterpolator(AccelerateInterpolator(1.5f))
-            .withEndAction { drawer.visibility = View.GONE }
+        home.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(260)
+            .setInterpolator(DecelerateInterpolator(2f)).start()
+        drawer.animate().alpha(0f).scaleX(1.06f).scaleY(1.06f).setDuration(220)
+            .withEndAction {
+                if (!libraryOpen) {
+                    drawer.visibility = View.GONE
+                    drawer.scaleX = 1f
+                    drawer.scaleY = 1f
+                }
+            }
+            .start()
+        updateBlur()
+    }
+
+    private fun openCategory(item: CategoryItem) {
+        hideKeyboard()
+        categoryTitle.text = item.title
+        categoryAppsAdapter.submit(item.apps)
+        categoryPanel.animate().cancel()
+        categoryPanel.alpha = 0f
+        categoryPanel.scaleX = 0.94f
+        categoryPanel.scaleY = 0.94f
+        categoryPanel.visibility = View.VISIBLE
+        categoryPanel.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(240)
+            .setInterpolator(DecelerateInterpolator(2f)).start()
+    }
+
+    private fun closeCategory() {
+        if (categoryPanel.visibility != View.VISIBLE) return
+        categoryPanel.animate().cancel()
+        categoryPanel.animate().alpha(0f).scaleX(0.94f).scaleY(0.94f).setDuration(180)
+            .withEndAction { categoryPanel.visibility = View.GONE }
             .start()
     }
 
@@ -490,7 +776,200 @@ class MainActivity : Activity() {
         imm.hideSoftInputFromWindow(search.windowToken, 0)
     }
 
-    // ---------- Виджет батареи ----------
+    // ================= Размытие фона (стекло) =================
+
+    private fun updateBlur() {
+        if (!blurSupported) return
+        val target = when {
+            libraryOpen -> 48
+            menuOpen || sheetOpen || editMode -> 26
+            else -> 0
+        }
+        val px = dp(target).toInt()
+        if (px == currentBlur) return
+        blurAnimator?.cancel()
+        val animator = ValueAnimator.ofInt(currentBlur, px)
+        animator.duration = 280
+        animator.addUpdateListener {
+            currentBlur = it.animatedValue as Int
+            if (Build.VERSION.SDK_INT >= 31) window.setBackgroundBlurRadius(currentBlur)
+        }
+        blurAnimator = animator
+        animator.start()
+    }
+
+    // ================= Запуск приложений =================
+
+    private fun launch(app: AppInfo, source: View) {
+        if (launchAnimator.isShowing) return
+        hideKeyboard()
+        val intent = Intent(Intent.ACTION_MAIN)
+            .addCategory(Intent.CATEGORY_LAUNCHER)
+            .setComponent(app.component)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+        launchAnimator.open(app, source) {
+            try {
+                val options = ActivityOptions.makeCustomAnimation(
+                    this, R.anim.app_open_enter, R.anim.app_open_exit
+                )
+                startActivity(intent, options.toBundle())
+            } catch (e: Exception) {
+                toast(R.string.cannot_open)
+                launchAnimator.close()
+            }
+        }
+    }
+
+    private fun startActivitySafe(intent: Intent) {
+        try {
+            startActivity(intent)
+        } catch (e: Exception) {
+            toast(R.string.cannot_open)
+        }
+    }
+
+    // ================= Меню приложений (как на iPhone) =================
+
+    private fun infoAction(app: AppInfo) =
+        MenuAction(getString(R.string.app_info), R.drawable.ic_info) {
+            startActivitySafe(
+                Intent(
+                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.parse("package:${app.component.packageName}")
+                )
+            )
+        }
+
+    private fun uninstallAction(app: AppInfo) =
+        MenuAction(getString(R.string.uninstall), R.drawable.ic_delete, true) {
+            startActivitySafe(
+                Intent(Intent.ACTION_DELETE, Uri.parse("package:${app.component.packageName}"))
+            )
+        }
+
+    private fun openMenu(app: AppInfo, anchor: View, actions: List<MenuAction>) {
+        anchor.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        contextMenu.show(app, anchor, actions)
+    }
+
+    private fun showDesktopMenu(app: AppInfo, anchor: View) = openMenu(
+        app, anchor,
+        listOf(
+            MenuAction(getString(R.string.remove_from_home), R.drawable.ic_remove) {
+                removeFrom(KEY_PINNED, app)
+            },
+            MenuAction(getString(R.string.edit_home), R.drawable.ic_edit) { enterEditMode() },
+            infoAction(app),
+            uninstallAction(app)
+        )
+    )
+
+    private fun showDockMenu(app: AppInfo, anchor: View) = openMenu(
+        app, anchor,
+        listOf(
+            MenuAction(getString(R.string.remove_from_dock), R.drawable.ic_remove) {
+                removeFrom(KEY_DOCK, app)
+            },
+            MenuAction(getString(R.string.edit_home), R.drawable.ic_edit) { enterEditMode() },
+            infoAction(app),
+            uninstallAction(app)
+        )
+    )
+
+    private fun showLibraryMenu(app: AppInfo, anchor: View) = openMenu(
+        app, anchor,
+        listOf(
+            MenuAction(getString(R.string.add_to_home), R.drawable.ic_add) { addToDesktop(app) },
+            MenuAction(getString(R.string.add_to_dock), R.drawable.ic_add) { addToDock(app) },
+            infoAction(app),
+            uninstallAction(app)
+        )
+    )
+
+    // ================= Редактор главного экрана =================
+
+    private fun enterEditMode() {
+        if (editMode || libraryOpen) return
+        editMode = true
+        home.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        pagesAdapter.editMode = true
+        updateChips()
+
+        editTopBar.animate().cancel()
+        editTopBar.alpha = 0f
+        editTopBar.visibility = View.VISIBLE
+        editTopBar.animate().alpha(1f).setDuration(220).start()
+
+        editPanel.animate().cancel()
+        editPanel.alpha = 0f
+        editPanel.translationY = dp(220)
+        editPanel.visibility = View.VISIBLE
+        editPanel.animate().alpha(1f).translationY(0f).setDuration(340)
+            .setInterpolator(DecelerateInterpolator(2f)).start()
+
+        dock.animate().cancel()
+        dock.animate().alpha(0f).translationY(dp(24)).setDuration(220).start()
+        pager.animate().cancel()
+        pager.animate().scaleX(0.94f).scaleY(0.94f).translationY(-dp(8)).setDuration(260).start()
+        updateBlur()
+    }
+
+    private fun exitEditMode() {
+        if (!editMode) return
+        editMode = false
+        pagesAdapter.editMode = false
+
+        editTopBar.animate().cancel()
+        editTopBar.animate().alpha(0f).setDuration(160)
+            .withEndAction { if (!editMode) editTopBar.visibility = View.GONE }
+            .start()
+        editPanel.animate().cancel()
+        editPanel.animate().alpha(0f).translationY(dp(220)).setDuration(240)
+            .withEndAction { if (!editMode) editPanel.visibility = View.GONE }
+            .start()
+        dock.animate().cancel()
+        dock.animate().alpha(1f).translationY(0f).setDuration(240).start()
+        pager.animate().cancel()
+        pager.animate().scaleX(1f).scaleY(1f).translationY(0f).setDuration(240).start()
+        updateBlur()
+    }
+
+    private fun afterStyleChange() {
+        applyColors()
+        updateChips()
+        refresh()
+    }
+
+    private fun applyColors() {
+        val color = config.textColor
+        clockView.setTextColor(color)
+        dateView.setTextColor(color)
+        emptyHint.setTextColor(color)
+        header.visibility = if (config.showHeader) View.VISIBLE else View.GONE
+    }
+
+    private fun onOff(value: Boolean) = getString(if (value) R.string.on else R.string.off)
+
+    private fun sizeName() = getString(
+        when (config.iconSizeDp) {
+            40 -> R.string.size_small
+            52 -> R.string.size_large
+            else -> R.string.size_medium
+        }
+    )
+
+    private fun updateChips() {
+        chipLabels.text = getString(R.string.chip_labels, onOff(config.showLabels))
+        chipHeader.text = getString(R.string.chip_header, onOff(config.showHeader))
+        chipText.text = getString(
+            R.string.chip_text,
+            getString(if (config.darkText) R.string.color_dark else R.string.color_white)
+        )
+        chipSize.text = getString(R.string.chip_size, sizeName())
+        chipGrid.text = getString(R.string.chip_grid, config.columns, PagesAdapter.ROWS)
+    }
+
+    // ================= Батарея =================
 
     private fun updateBattery(intent: Intent) {
         val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
@@ -506,173 +985,7 @@ class MainActivity : Activity() {
         batteryBar.progress = percent
     }
 
-    // ---------- Запуск приложений ----------
-
-    private fun launch(app: AppInfo, source: View) {
-        val intent = Intent(Intent.ACTION_MAIN)
-            .addCategory(Intent.CATEGORY_LAUNCHER)
-            .setComponent(app.component)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
-        try {
-            // Приложение "вырастает" из иконки, как на iPhone
-            val options = try {
-                ActivityOptions.makeScaleUpAnimation(
-                    source, 0, 0, source.width, source.height
-                ).toBundle()
-            } catch (e: Exception) {
-                null
-            }
-            startActivity(intent, options)
-            if (isDrawerOpen()) closeDrawer()
-        } catch (e: Exception) {
-            toast(R.string.cannot_open)
-        }
-    }
-
-    private fun startActivitySafe(intent: Intent) {
-        try {
-            startActivity(intent)
-        } catch (e: Exception) {
-            toast(R.string.cannot_open)
-        }
-    }
-
-    // ---------- Меню приложений ----------
-
-    private fun showDesktopMenu(app: AppInfo) = showMenu(
-        app,
-        listOf(
-            getString(R.string.remove_from_home) to { removeFrom(KEY_PINNED, app) },
-            getString(R.string.add_to_dock) to { addToDock(app) }
-        )
-    )
-
-    private fun showDockMenu(app: AppInfo) = showMenu(
-        app,
-        listOf(
-            getString(R.string.remove_from_dock) to { removeFrom(KEY_DOCK, app) }
-        )
-    )
-
-    private fun showDrawerMenu(app: AppInfo) = showMenu(
-        app,
-        listOf(
-            getString(R.string.add_to_home) to { addToDesktop(app) },
-            getString(R.string.add_to_dock) to { addToDock(app) }
-        )
-    )
-
-    private fun showMenu(app: AppInfo, extra: List<Pair<String, () -> Unit>>) {
-        val uri = Uri.parse("package:${app.component.packageName}")
-        val entries: List<Pair<String, () -> Unit>> = extra + listOf(
-            getString(R.string.app_info) to {
-                startActivitySafe(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, uri))
-            },
-            getString(R.string.uninstall) to {
-                startActivitySafe(Intent(Intent.ACTION_DELETE, uri))
-            }
-        )
-        showDialog(
-            AlertDialog.Builder(this)
-                .setTitle(app.label)
-                .setItems(entries.map { it.first }.toTypedArray()) { _, which ->
-                    entries[which].second()
-                }
-        )
-    }
-
-    // Единственный диалог за раз; ссылка очищается, чтобы не держать Activity
-    private fun showDialog(builder: AlertDialog.Builder) {
-        menuDialog?.dismiss()
-        val dialog = builder.create()
-        dialog.setOnDismissListener { if (menuDialog === dialog) menuDialog = null }
-        menuDialog = dialog
-        dialog.show()
-    }
-
-    // ---------- Настройки внешнего вида ----------
-
-    private fun applyColors() {
-        val c = config.textColor
-        clockView.setTextColor(c)
-        dateView.setTextColor(c)
-        batteryText.setTextColor(c)
-        dots.setTextColor(c)
-        emptyHint.setTextColor(c)
-        settingsBtn.setColorFilter(c)
-        batteryBar.progressTintList = ColorStateList.valueOf(c)
-        batteryBar.progressBackgroundTintList =
-            ColorStateList.valueOf((c and 0xFFFFFF) or 0x33000000)
-        header.visibility = if (config.showHeader) View.VISIBLE else View.GONE
-    }
-
-    private fun onOff(value: Boolean) =
-        getString(if (value) R.string.on else R.string.off)
-
-    private fun sizeName() = getString(
-        when (config.iconSizeDp) {
-            40 -> R.string.size_small
-            52 -> R.string.size_large
-            else -> R.string.size_medium
-        }
-    )
-
-    private fun applyAndReopenSettings() {
-        applyColors()
-        refresh()
-        showSettings()
-    }
-
-    private fun showSettings() {
-        val items = arrayOf(
-            getString(R.string.set_wallpaper),
-            getString(R.string.add_widget),
-            getString(R.string.set_icon_size, sizeName()),
-            getString(R.string.set_labels, onOff(config.showLabels)),
-            getString(R.string.set_columns, config.columns),
-            getString(
-                R.string.set_text_color,
-                getString(if (config.darkText) R.string.color_dark else R.string.color_white)
-            ),
-            getString(R.string.set_header, onOff(config.showHeader))
-        )
-        showDialog(
-            AlertDialog.Builder(this)
-                .setTitle(R.string.settings)
-                .setItems(items) { _, which ->
-                    when (which) {
-                        0 -> pickWallpaper()
-                        1 -> showWidgetPicker()
-                        2 -> {
-                            config.iconSizeDp = when (config.iconSizeDp) {
-                                40 -> 48
-                                48 -> 52
-                                else -> 40
-                            }
-                            applyAndReopenSettings()
-                        }
-                        3 -> {
-                            config.showLabels = !config.showLabels
-                            applyAndReopenSettings()
-                        }
-                        4 -> {
-                            config.columns = if (config.columns == 4) 5 else 4
-                            applyAndReopenSettings()
-                        }
-                        5 -> {
-                            config.darkText = !config.darkText
-                            applyAndReopenSettings()
-                        }
-                        6 -> {
-                            config.showHeader = !config.showHeader
-                            applyAndReopenSettings()
-                        }
-                    }
-                }
-        )
-    }
-
-    // ---------- Обои ----------
+    // ================= Обои =================
 
     private fun pickWallpaper() {
         val intent = Intent(Intent.ACTION_GET_CONTENT)
@@ -680,7 +993,7 @@ class MainActivity : Activity() {
             .addCategory(Intent.CATEGORY_OPENABLE)
         try {
             startActivityForResult(
-                Intent.createChooser(intent, getString(R.string.set_wallpaper)), REQ_WALLPAPER
+                Intent.createChooser(intent, getString(R.string.wallpaper)), REQ_WALLPAPER
             )
         } catch (e: Exception) {
             toast(R.string.cannot_open)
@@ -710,7 +1023,7 @@ class MainActivity : Activity() {
         }
     }
 
-    // ---------- Виджеты Android ----------
+    // ================= Виджеты Android =================
 
     private fun readWidgetIds(): List<Int> =
         prefs.getString(KEY_WIDGETS, "").orEmpty().split(",").mapNotNull { it.toIntOrNull() }
@@ -719,19 +1032,17 @@ class MainActivity : Activity() {
         prefs.edit().putString(KEY_WIDGETS, ids.joinToString(",")).apply()
     }
 
-    private fun widgetTitle(p: AppWidgetProviderInfo): String {
-        val label = try {
-            p.loadLabel(packageManager)
-        } catch (e: Exception) {
-            p.provider.shortClassName
-        }
-        val app = try {
-            packageManager.getApplicationInfo(p.provider.packageName, 0)
-                .loadLabel(packageManager).toString()
-        } catch (e: Exception) {
-            p.provider.packageName
-        }
-        return "$label · $app"
+    private fun widgetLabel(p: AppWidgetProviderInfo): String = try {
+        p.loadLabel(packageManager)
+    } catch (e: Exception) {
+        p.provider.shortClassName
+    }
+
+    private fun widgetApp(p: AppWidgetProviderInfo): String = try {
+        packageManager.getApplicationInfo(p.provider.packageName, 0)
+            .loadLabel(packageManager).toString()
+    } catch (e: Exception) {
+        p.provider.packageName
     }
 
     private fun showWidgetPicker() {
@@ -744,14 +1055,13 @@ class MainActivity : Activity() {
             toast(R.string.no_widgets)
             return
         }
-        val entries = providers.map { widgetTitle(it) to it }.sortedBy { it.first.lowercase() }
-        showDialog(
-            AlertDialog.Builder(this)
-                .setTitle(R.string.add_widget)
-                .setItems(entries.map { it.first }.toTypedArray()) { _, which ->
-                    startAddWidget(entries[which].second)
-                }
-        )
+        val entries = providers
+            .map { Triple(widgetLabel(it), widgetApp(it), it) }
+            .sortedBy { it.first.lowercase() }
+        sheet.show(
+            getString(R.string.widgets),
+            entries.map { it.first to it.second }
+        ) { index -> startAddWidget(entries[index].third) }
     }
 
     private fun startAddWidget(provider: AppWidgetProviderInfo) {
@@ -810,7 +1120,6 @@ class MainActivity : Activity() {
         for (id in ids) {
             val info = try { widgetManager.getAppWidgetInfo(id) } catch (e: Exception) { null }
             if (info == null) {
-                // Приложение с виджетом удалили
                 try { widgetHost.deleteAppWidgetId(id) } catch (e: Exception) { /* ignore */ }
                 widgetViews.remove(id)
                 continue
@@ -827,12 +1136,14 @@ class MainActivity : Activity() {
             )
             val removeParams = FrameLayout.LayoutParams(
                 dp(28).toInt(), dp(28).toInt(), Gravity.TOP or Gravity.END
-            ).apply { setMargins(0, dp(6).toInt(), dp(6).toInt(), 0) }
+            )
+            removeParams.setMargins(0, dp(6).toInt(), dp(6).toInt(), 0)
             card.addView(removeButton(id), removeParams)
 
             val cardParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(12).toInt() }
+            )
+            cardParams.topMargin = dp(12).toInt()
             container.addView(card, cardParams)
         }
         if (valid.size != ids.size) writeWidgetIds(valid)
@@ -854,18 +1165,23 @@ class MainActivity : Activity() {
         return view
     }
 
-    private fun removeButton(id: Int): View = TextView(this).apply {
-        text = "✕"
-        gravity = Gravity.CENTER
-        setTextColor(0xFFFFFFFF.toInt())
-        textSize = 12f
-        setBackgroundResource(R.drawable.bg_dock)
-        contentDescription = getString(R.string.remove_widget)
-        setOnClickListener { removeWidget(id) }
+    private fun removeButton(id: Int): View {
+        val button = TextView(this)
+        button.text = "✕"
+        button.gravity = Gravity.CENTER
+        button.setTextColor(0xFFFFFFFF.toInt())
+        button.textSize = 12f
+        button.setBackgroundResource(R.drawable.bg_badge)
+        button.contentDescription = getString(R.string.remove_widget)
+        button.setOnClickListener { removeWidget(id) }
+        return button
     }
 
-    private fun toast(resId: Int) =
-        Toast.makeText(this, resId, Toast.LENGTH_SHORT).show()
+    // ================= Мелочи =================
+
+    private fun dp(v: Int): Float = v * resources.displayMetrics.density
+
+    private fun toast(resId: Int) = Toast.makeText(this, resId, Toast.LENGTH_SHORT).show()
 
     companion object {
         private const val KEY_PINNED = "pinned"
@@ -875,6 +1191,7 @@ class MainActivity : Activity() {
         private const val DOCK_SIZE = 4
         private const val HOME_PAGE = 1 // страница 0 — виджеты
         private const val HOST_ID = 1024
+        private const val EDIT_HOLD_MS = 900L
         private const val REQ_BIND = 1
         private const val REQ_CONFIGURE = 2
         private const val REQ_WALLPAPER = 3

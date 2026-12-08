@@ -8,21 +8,33 @@ import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 
 /**
- * Страница 0 — виджеты (как экран "Сегодня" на iPhone).
+ * Страница 0 — виджеты (слева от рабочего стола, как "Сегодня" на iPhone).
  * Страницы 1..N — сетки с иконками.
  */
 class PagesAdapter(
     private val config: LauncherConfig,
     private val onClick: (AppInfo, View) -> Unit,
-    private val onLongClick: (AppInfo) -> Unit,
+    private val onLongClick: (AppInfo, View) -> Unit,
+    private val onRemove: (AppInfo) -> Unit,
+    private val onPageReordered: (Int, List<AppInfo>) -> Unit,
     private val bindWidgets: (LinearLayout) -> Unit,
     private val onAddWidget: () -> Unit
 ) : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
 
     private var pages: List<List<AppInfo>> = listOf(emptyList())
 
+    var editMode: Boolean = false
+        set(value) {
+            if (field != value) {
+                field = value
+                notifyDataSetChanged()
+            }
+        }
+
+    val pageSize: Int get() = config.columns * ROWS
+
     fun submit(apps: List<AppInfo>) {
-        pages = apps.chunked(config.columns * ROWS).ifEmpty { listOf(emptyList()) }
+        pages = apps.chunked(pageSize).ifEmpty { listOf(emptyList()) }
         notifyDataSetChanged()
     }
 
@@ -53,12 +65,16 @@ class PagesAdapter(
             layoutManager = GridLayoutManager(context, config.columns)
             overScrollMode = View.OVER_SCROLL_NEVER
             clipToPadding = false
+            clipChildren = false
             setHasFixedSize(true)
             val pad = (12 * resources.displayMetrics.density).toInt()
             setPadding(pad, pad, pad, pad)
         }
-        val adapter = AppAdapter(config, IconMode.HOME, onClick, onLongClick)
+        val adapter = AppAdapter(
+            config, IconMode.HOME, onClick, onLongClick, onRemove
+        ) { list -> onPageReordered((grid.tag as? Int) ?: 0, list) }
         grid.adapter = adapter
+        ReorderHelper.attach(grid, adapter) { editMode }
         return PageVH(grid, adapter)
     }
 
@@ -69,7 +85,9 @@ class PagesAdapter(
                 holder.addButton.setOnClickListener { onAddWidget() }
             }
             is PageVH -> {
+                holder.grid.tag = position - 1
                 (holder.grid.layoutManager as GridLayoutManager).spanCount = config.columns
+                holder.adapter.editMode = editMode
                 holder.adapter.submit(pages[position - 1])
             }
         }
@@ -77,7 +95,6 @@ class PagesAdapter(
 
     override fun onViewRecycled(holder: RecyclerView.ViewHolder) {
         if (holder is WidgetsVH) {
-            // Отцепляем виджеты от уходящей страницы
             holder.container.removeAllViews()
             holder.addButton.setOnClickListener(null)
         }

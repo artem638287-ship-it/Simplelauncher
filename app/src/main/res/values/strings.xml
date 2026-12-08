@@ -1,43 +1,59 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Мой лаунчер</string>
-    <string name="search_hint">Поиск приложений</string>
-    <string name="open_drawer">Все приложения</string>
-    <string name="add_to_home">На рабочий стол</string>
-    <string name="remove_from_home">Убрать с рабочего стола</string>
-    <string name="add_to_dock">В док</string>
-    <string name="remove_from_dock">Убрать из дока</string>
+    <string name="library_hint">Библиотека приложений</string>
+    <string name="no_results">Ничего не найдено</string>
+    <string name="done">Готово</string>
+
+    <string name="cat_games">Игры</string>
+    <string name="cat_google">Google</string>
+    <string name="cat_social">Общение</string>
+    <string name="cat_media">Фото и видео</string>
+    <string name="cat_music">Музыка</string>
+    <string name="cat_productivity">Работа</string>
+    <string name="cat_travel">Карты и поездки</string>
+    <string name="cat_news">Новости</string>
+    <string name="cat_samsung">Samsung</string>
+    <string name="cat_system">Утилиты</string>
+    <string name="cat_other">Другое</string>
+
+    <string name="edit_home">Изменить экран «Домой»</string>
+    <string name="remove_from_home">Убрать с экрана «Домой»</string>
+    <string name="remove_from_dock">Убрать из Дока</string>
+    <string name="add_to_home">Добавить на экран «Домой»</string>
+    <string name="add_to_dock">Добавить в Док</string>
     <string name="app_info">О приложении</string>
-    <string name="uninstall">Удалить</string>
-    <string name="added_to_home">Добавлено на рабочий стол</string>
-    <string name="added_to_dock">Добавлено в док</string>
+    <string name="uninstall">Удалить приложение</string>
+    <string name="added_to_home">Добавлено на экран «Домой»</string>
+    <string name="added_to_dock">Добавлено в Док</string>
     <string name="already_added">Уже добавлено</string>
     <string name="dock_full">Док заполнен: максимум 4 приложения</string>
     <string name="cannot_open">Не удалось открыть</string>
-    <string name="empty_hint">Смахните вверх, чтобы открыть все приложения.\nДолгое нажатие на значок — добавить на рабочий стол или в док.\nСмахните вправо — виджеты, значок шестерёнки — настройки.</string>
+
+    <string name="empty_hint">Смахните вверх — библиотека приложений.\nУдерживайте экран — редактор.\nСмахните вправо — виджеты.</string>
     <string name="battery">🔋 %1$d%%</string>
     <string name="battery_charging">⚡ %1$d%%</string>
 
-    <string name="settings">Настройки лаунчера</string>
-    <string name="set_wallpaper">Сменить обои</string>
-    <string name="add_widget">Добавить виджет</string>
+    <string name="wallpaper">Обои</string>
     <string name="add_widget_btn">+ Добавить виджет</string>
+    <string name="widgets">Виджеты</string>
     <string name="remove_widget">Убрать виджет</string>
-    <string name="set_icon_size">Размер иконок: %1$s</string>
-    <string name="set_labels">Подписи иконок: %1$s</string>
-    <string name="set_columns">Столбцов на рабочем столе: %1$d</string>
-    <string name="set_text_color">Цвет текста: %1$s</string>
-    <string name="set_header">Часы и батарея: %1$s</string>
-    <string name="size_small">маленький</string>
-    <string name="size_medium">средний</string>
-    <string name="size_large">большой</string>
-    <string name="on">вкл</string>
-    <string name="off">выкл</string>
-    <string name="color_white">белый</string>
-    <string name="color_dark">тёмный</string>
     <string name="no_widgets">Виджеты не найдены</string>
     <string name="widget_failed">Не удалось добавить виджет</string>
     <string name="wallpaper_setting">Устанавливаю обои…</string>
     <string name="wallpaper_done">Обои установлены</string>
     <string name="wallpaper_failed">Не удалось установить обои</string>
+
+    <string name="chip_labels">Подписи: %1$s</string>
+    <string name="chip_header">Часы: %1$s</string>
+    <string name="chip_text">Текст: %1$s</string>
+    <string name="chip_size">Иконки: %1$s</string>
+    <string name="chip_grid">Сетка: %1$d×%2$d</string>
+    <string name="size_small">маленькие</string>
+    <string name="size_medium">средние</string>
+    <string name="size_large">большие</string>
+    <string name="on">вкл</string>
+    <string name="off">выкл</string>
+    <string name="color_white">белый</string>
+    <string name="color_dark">тёмный</string>
 </resources>
