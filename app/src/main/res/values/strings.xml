@@ -87,4 +87,33 @@
         <item>Розовый</item>
         <item>Жёлтый</item>
     </string-array>
+
+    <string name="chip_dim">Затемнение: %1$s</string>
+    <string name="chip_dock">Док: %1$s</string>
+    <string name="chip_dots">Точки: %1$s</string>
+    <string name="chip_label_size">Подписи: %1$s</string>
+    <string name="chip_haptics">Вибрация: %1$s</string>
+    <string name="chip_blur">Размытие: %1$s</string>
+    <string name="size_normal">Обычный размер</string>
+    <string name="size_large_icon">Большой 2×2</string>
+    <string name="no_room">Не хватает места</string>
+    <string name="removed">Убрано с экрана</string>
+    <string name="undo">Отменить</string>
+
+    <string-array name="dim_levels">
+        <item>нет</item>
+        <item>15%</item>
+        <item>30%</item>
+        <item>45%</item>
+    </string-array>
+    <string-array name="label_sizes">
+        <item>мелкие</item>
+        <item>обычные</item>
+        <item>крупные</item>
+    </string-array>
+    <string-array name="blur_levels">
+        <item>слабое</item>
+        <item>среднее</item>
+        <item>сильное</item>
+    </string-array>
 </resources>

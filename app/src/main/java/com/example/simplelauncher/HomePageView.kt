@@ -6,6 +6,7 @@ import android.graphics.Paint
 import android.graphics.RectF
 import android.view.View
 import android.view.ViewGroup
+import android.view.animation.DecelerateInterpolator
 import kotlin.math.abs
 import kotlin.math.max
 
@@ -24,6 +25,11 @@ class HomePageView(context: Context) : ViewGroup(context) {
     private val frames = ArrayList<ItemFrame>()
     private var dropRect: RectF? = null
     private var dropMode = 0
+    private val lastLeft = HashMap<Long, Int>()
+    private val lastTop = HashMap<Long, Int>()
+
+    /** Если true, объекты при следующей раскладке плавно "переезжают" на новые места. */
+    var animateNextLayout = false
 
     var selectedItem: HomeItem? = null
         set(value) {
@@ -115,11 +121,24 @@ class HomePageView(context: Context) : ViewGroup(context) {
     }
 
     override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+        val animate = animateNextLayout
+        animateNextLayout = false
         for (f in frames) {
             val rect = rectOf(f.item)
             val left = rect.left.toInt() + inset
             val top = rect.top.toInt() + inset
             f.layout(left, top, left + f.measuredWidth, top + f.measuredHeight)
+            val id = f.item.id
+            val oldLeft = lastLeft[id]
+            val oldTop = lastTop[id]
+            if (animate && oldLeft != null && oldTop != null && (oldLeft != left || oldTop != top)) {
+                f.translationX = (oldLeft - left).toFloat()
+                f.translationY = (oldTop - top).toFloat()
+                f.animate().translationX(0f).translationY(0f).setDuration(280)
+                    .setInterpolator(DecelerateInterpolator(2f)).start()
+            }
+            lastLeft[id] = left
+            lastTop[id] = top
         }
     }
 
@@ -135,6 +154,10 @@ class HomePageView(context: Context) : ViewGroup(context) {
         val fill: Int
         val stroke: Int
         when (dropMode) {
+            3 -> {
+                fill = 0x3364D2FF
+                stroke = 0xCC64D2FF.toInt()
+            }
             1 -> {
                 fill = 0x55FFFFFF
                 stroke = 0xCCFFFFFF.toInt()

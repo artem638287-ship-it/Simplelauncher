@@ -72,7 +72,8 @@ class MainActivity : Activity() {
         val col: Int,
         val row: Int,
         val merge: HomeItem?,
-        val valid: Boolean
+        val valid: Boolean,
+        val reflow: Boolean = false
     )
 
     private lateinit var prefs: SharedPreferences
@@ -104,6 +105,20 @@ class MainActivity : Activity() {
     private lateinit var chipClockStyle: TextView
     private lateinit var chipClockFont: TextView
     private lateinit var chipClockColor: TextView
+    private lateinit var chipDim: TextView
+    private lateinit var chipDock: TextView
+    private lateinit var chipDots: TextView
+    private lateinit var chipLabelSize: TextView
+    private lateinit var chipHaptics: TextView
+    private lateinit var chipBlur: TextView
+    private lateinit var chipSizeNormal: TextView
+    private lateinit var chipSizeLarge: TextView
+    private lateinit var sizeRow: View
+    private lateinit var wallpaperView: ImageView
+    private lateinit var wallpaperBlur: ImageView
+    private lateinit var dimView: View
+    private lateinit var backdropView: ImageView
+    private lateinit var undoBar: View
 
     private lateinit var drawer: View
     private lateinit var search: EditText
@@ -168,6 +183,12 @@ class MainActivity : Activity() {
     private var dragOrigX = 0f
     private var dragOrigY = 0f
     private var edgeDir = 0
+
+    private var pendingRemoval: HomeItem? = null
+    private val undoRunnable = Runnable { commitPendingRemoval() }
+    private var backdropTarget: View? = null
+    @Volatile private var wallpaperReady = false
+    private var loadedWallpaperId = -1
 
     private val pageBinder = object : PageBinder {
         override fun pageCount(): Int = store.pageCount() + (if (editMode) 1 else 0)
@@ -277,6 +298,20 @@ class MainActivity : Activity() {
         chipClockStyle = findViewById(R.id.chipClockStyle)
         chipClockFont = findViewById(R.id.chipClockFont)
         chipClockColor = findViewById(R.id.chipClockColor)
+        chipDim = findViewById(R.id.chipDim)
+        chipDock = findViewById(R.id.chipDock)
+        chipDots = findViewById(R.id.chipDots)
+        chipLabelSize = findViewById(R.id.chipLabelSize)
+        chipHaptics = findViewById(R.id.chipHaptics)
+        chipBlur = findViewById(R.id.chipBlur)
+        chipSizeNormal = findViewById(R.id.chipSizeNormal)
+        chipSizeLarge = findViewById(R.id.chipSizeLarge)
+        sizeRow = findViewById(R.id.sizeRow)
+        wallpaperView = findViewById(R.id.wallpaperView)
+        wallpaperBlur = findViewById(R.id.wallpaperBlur)
+        dimView = findViewById(R.id.dimView)
+        backdropView = findViewById(R.id.backdropView)
+        undoBar = findViewById(R.id.undoBar)
 
         drawer = findViewById(R.id.drawer)
         search = findViewById(R.id.search)
@@ -311,7 +346,7 @@ class MainActivity : Activity() {
     }
 
     private fun setupLibrary() {
-        drawer.setBackgroundColor(if (blurSupported) 0x40000000 else 0xF2101014.toInt())
+        drawer.setBackgroundColor(libraryBgColor())
 
         categoryAdapter = CategoryAdapter(::openCategory, ::launch, ::showLibraryMenu)
         categoryGrid.layoutManager = GridLayoutManager(this, 2)
@@ -341,6 +376,7 @@ class MainActivity : Activity() {
             findViewById(R.id.folderLayer), config, ::launch, ::onFolderAppLongClick
         ) { open ->
             folderOpen = open
+            if (open) showBackdrop() else hideBackdrop()
             if (!open) onFolderClosed()
             updateBlur()
         }
@@ -390,6 +426,35 @@ class MainActivity : Activity() {
         chipClockColor.setOnClickListener {
             changeClock { it.clockColor = (it.clockColor + 1) % ClockWidgetView.COLORS.size }
         }
+
+        chipSizeNormal.setOnClickListener { setSelectedSize(1) }
+        chipSizeLarge.setOnClickListener { setSelectedSize(2) }
+        chipDim.setOnClickListener {
+            config.dimLevel = (config.dimLevel + 1) % 4
+            afterStyleChange()
+        }
+        chipDock.setOnClickListener {
+            config.showDock = !config.showDock
+            afterStyleChange()
+        }
+        chipDots.setOnClickListener {
+            config.showDots = !config.showDots
+            afterStyleChange()
+        }
+        chipLabelSize.setOnClickListener {
+            config.labelSize = (config.labelSize + 1) % 3
+            afterStyleChange()
+        }
+        chipHaptics.setOnClickListener {
+            config.haptics = !config.haptics
+            afterStyleChange()
+        }
+        chipBlur.setOnClickListener {
+            config.blurLevel = (config.blurLevel + 1) % 3
+            afterStyleChange()
+            refreshWallpaperLayers(true)
+        }
+        undoBar.setOnClickListener { undoRemoval() }
         updateChips()
     }
 
@@ -423,6 +488,7 @@ class MainActivity : Activity() {
 
     override fun onStart() {
         super.onStart()
+        refreshWallpaperLayers()
         val sticky = registerSystemReceiver(
             batteryReceiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED)
         )
@@ -438,6 +504,7 @@ class MainActivity : Activity() {
 
     override fun onStop() {
         super.onStop()
+        commitPendingRemoval()
         if (batteryReceiverRegistered) {
             unregisterReceiver(batteryReceiver)
             batteryReceiverRegistered = false
@@ -882,6 +949,7 @@ class MainActivity : Activity() {
         }
         label.visibility = if (config.showLabels) View.VISIBLE else View.GONE
         label.setTextColor(config.textColor)
+        label.textSize = 10f + config.labelSize
         PressEffect.attach(content)
         frame.badgeAnchor = iconHolder
         frame.setContent(content, params)
@@ -903,6 +971,10 @@ class MainActivity : Activity() {
 
     private fun updateDots(current: Int) {
         val count = homeAdapter.itemCount
+        if (!config.showDots) {
+            dotsBar.visibility = View.GONE
+            return
+        }
         if (count <= 1) {
             dotsBar.removeAllViews()
             dotsBar.visibility = View.INVISIBLE
@@ -946,16 +1018,69 @@ class MainActivity : Activity() {
     }
 
     private fun removeItem(item: HomeItem) {
-        if (item.type == ItemType.WIDGET) {
-            widgetViews.remove(item.widgetId)?.let { (it.parent as? ViewGroup)?.removeView(it) }
-            try { widgetHost.deleteAppWidgetId(item.widgetId) } catch (e: Exception) { /* ignore */ }
-        }
+        commitPendingRemoval()
         store.items.remove(item)
+        pendingRemoval = item
         if (selectedItem === item) selectItem(null)
         store.save()
         homeAdapter.notifyDataSetChanged()
         updateDots(pager.currentItem)
         updateHint(pager.currentItem)
+        showUndo()
+    }
+
+    /** Окончательно удаляет объект (для виджета — освобождает его в системе). */
+    private fun commitPendingRemoval() {
+        val item = pendingRemoval ?: return
+        pendingRemoval = null
+        mainHandler.removeCallbacks(undoRunnable)
+        hideUndoNow()
+        if (item.type == ItemType.WIDGET) {
+            widgetViews.remove(item.widgetId)?.let { (it.parent as? ViewGroup)?.removeView(it) }
+            try { widgetHost.deleteAppWidgetId(item.widgetId) } catch (e: Exception) { /* ignore */ }
+        }
+    }
+
+    private fun undoRemoval() {
+        val item = pendingRemoval ?: return
+        pendingRemoval = null
+        mainHandler.removeCallbacks(undoRunnable)
+        hideUndoNow()
+        if (!store.isFree(item.page, item.col, item.row, item.spanX, item.spanY, null)) {
+            val spot = store.findFreeNear(item.page, item.col, item.row, item.spanX, item.spanY, null)
+            if (spot != null) {
+                item.col = spot.first
+                item.row = spot.second
+            } else {
+                val free = store.findFree(item.spanX, item.spanY, item.page)
+                item.page = free.first
+                item.col = free.second
+                item.row = free.third
+            }
+        }
+        store.items.add(item)
+        store.save()
+        homeAdapter.notifyDataSetChanged()
+        updateDots(pager.currentItem)
+        updateHint(pager.currentItem)
+    }
+
+    private fun showUndo() {
+        val lp = undoBar.layoutParams as FrameLayout.LayoutParams
+        lp.bottomMargin =
+            if (editMode) editPanel.height + dp(36).toInt() else dock.height + dp(64).toInt()
+        undoBar.layoutParams = lp
+        undoBar.animate().cancel()
+        undoBar.alpha = 0f
+        undoBar.visibility = View.VISIBLE
+        undoBar.animate().alpha(1f).setDuration(180).start()
+        mainHandler.removeCallbacks(undoRunnable)
+        mainHandler.postDelayed(undoRunnable, 5000)
+    }
+
+    private fun hideUndoNow() {
+        undoBar.animate().cancel()
+        undoBar.visibility = View.GONE
     }
 
     private fun mergeItems(target: HomeItem, dragged: HomeItem) {
@@ -1101,7 +1226,7 @@ class MainActivity : Activity() {
             .setInterpolator(DecelerateInterpolator(2f)).start()
         drawer.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(320)
             .setInterpolator(DecelerateInterpolator(2f)).start()
-        home.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        haptic(home, HapticFeedbackConstants.CLOCK_TICK)
         updateBlur()
     }
 
@@ -1134,13 +1259,19 @@ class MainActivity : Activity() {
     // ================= Размытие фона (стекло) =================
 
     private fun updateBlur() {
+        val overlays = libraryOpen || folderOpen || menuOpen || sheetOpen
+        if (wallpaperReady) {
+            wallpaperBlur.animate().cancel()
+            wallpaperBlur.animate().alpha(if (overlays) 1f else 0f).setDuration(260).start()
+        }
         if (!blurSupported) return
         val target = when {
             libraryOpen -> 48
             menuOpen || sheetOpen || folderOpen || editMode -> 26
             else -> 0
         }
-        val px = dp(target).toInt()
+        // Если есть своя копия обоев, системное размытие окна не нужно
+        val px = if (wallpaperReady) 0 else dp(target).toInt()
         if (px == currentBlur) return
         blurAnimator?.cancel()
         val animator = ValueAnimator.ofInt(currentBlur, px)
@@ -1204,7 +1335,7 @@ class MainActivity : Activity() {
         }
 
     private fun openMenu(drawable: Drawable, anchor: View, actions: List<MenuAction>) {
-        anchor.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        haptic(anchor, HapticFeedbackConstants.LONG_PRESS)
         contextMenu.show(drawable, anchor, actions)
     }
 
@@ -1273,7 +1404,7 @@ class MainActivity : Activity() {
     private fun enterEditMode() {
         if (editMode || libraryOpen) return
         editMode = true
-        home.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        haptic(home, HapticFeedbackConstants.LONG_PRESS)
         if (folderPopup.isShowing) folderPopup.hide()
         selectedItem = null
         homeAdapter.notifyDataSetChanged()
@@ -1364,6 +1495,8 @@ class MainActivity : Activity() {
         dateView.setTextColor(color)
         emptyHint.setTextColor(color)
         header.visibility = if (config.showHeader) View.VISIBLE else View.GONE
+        dock.visibility = if (config.showDock) View.VISIBLE else View.GONE
+        dimView.alpha = config.dimLevel * 0.15f
     }
 
     private fun onOff(value: Boolean) = getString(if (value) R.string.on else R.string.off)
@@ -1385,11 +1518,21 @@ class MainActivity : Activity() {
         )
         chipSize.text = getString(R.string.chip_size, sizeName())
         chipGrid.text = getString(R.string.chip_grid, config.columns, ROWS)
+        val dims = resources.getStringArray(R.array.dim_levels)
+        chipDim.text = getString(R.string.chip_dim, dims[config.dimLevel % dims.size])
+        chipDock.text = getString(R.string.chip_dock, onOff(config.showDock))
+        chipDots.text = getString(R.string.chip_dots, onOff(config.showDots))
+        val labelSizes = resources.getStringArray(R.array.label_sizes)
+        chipLabelSize.text = getString(R.string.chip_label_size, labelSizes[config.labelSize % labelSizes.size])
+        chipHaptics.text = getString(R.string.chip_haptics, onOff(config.haptics))
+        val blurs = resources.getStringArray(R.array.blur_levels)
+        chipBlur.text = getString(R.string.chip_blur, blurs[config.blurLevel % blurs.size])
     }
 
     private fun selectedClock(): HomeItem? = selectedItem?.takeIf { it.type == ItemType.CLOCK }
 
     private fun updateClockRow() {
+        updateSizeRow()
         val clock = if (editMode) selectedClock() else null
         if (clock == null) {
             clockRow.visibility = View.GONE
@@ -1428,7 +1571,7 @@ class MainActivity : Activity() {
         badge.getLocationOnScreen(loc)
         val cx = loc[0] + badge.width / 2f
         val cy = loc[1] + badge.height / 2f
-        val r = dp(20)
+        val r = dp(13)
         return abs(x - cx) <= r && abs(y - cy) <= r
     }
 
@@ -1555,7 +1698,7 @@ class MainActivity : Activity() {
         dragTarget = null
         selectItem(null)
         touch = Touch.DRAG
-        home.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        haptic(home, HapticFeedbackConstants.LONG_PRESS)
         updateDrag(rawX, rawY)
     }
 
@@ -1587,7 +1730,7 @@ class MainActivity : Activity() {
             val merge = target.merge
             val rect = if (merge != null) pv.rectOf(merge)
             else pv.rectFor(target.col, target.row, item.spanX, item.spanY)
-            pv.setDrop(rect, if (merge != null) 1 else if (target.valid) 0 else 2)
+            pv.setDrop(rect, if (merge != null) 1 else if (!target.valid) 2 else if (target.reflow) 3 else 0)
         }
     }
 
@@ -1619,6 +1762,9 @@ class MainActivity : Activity() {
         row = row.coerceIn(0, max(0, store.rows - item.spanY))
         if (store.isFree(page, col, row, item.spanX, item.spanY, item)) {
             return DropTarget(page, col, row, null, true)
+        }
+        if (item.spanX > 1 || item.spanY > 1) {
+            return DropTarget(page, col, row, null, true, true)
         }
         val spot = store.findFreeNear(page, col, row, item.spanX, item.spanY, item)
         return if (spot != null) DropTarget(page, spot.first, spot.second, null, true)
@@ -1659,9 +1805,21 @@ class MainActivity : Activity() {
                 val rect = pv.rectFor(target.col, target.row, item.spanX, item.spanY)
                 destX = pvLoc[0] + (rect.left + dp(2)) * s - rootLoc[0]
                 destY = pvLoc[1] + (rect.top + dp(2)) * s - rootLoc[1]
-                item.page = target.page
-                item.col = target.col
-                item.row = target.row
+                var placed = true
+                if (target.reflow) {
+                    prepareLayoutAnimation()
+                    placed = store.makeRoom(item, target.page, target.col, target.row, item.spanX, item.spanY)
+                }
+                if (placed) {
+                    item.page = target.page
+                    item.col = target.col
+                    item.row = target.row
+                } else {
+                    destX = dragOrigX
+                    destY = dragOrigY
+                    destScale = s
+                    toast(R.string.no_room)
+                }
             }
             store.save()
         }
@@ -1694,37 +1852,70 @@ class MainActivity : Activity() {
         val pc = floor((p.x - pv.pad) / cw).toInt().coerceIn(0, store.cols - 1)
         val pr = floor((p.y - pv.pad) / ch).toInt().coerceIn(0, store.rows - 1)
 
-        var c0 = item.col
-        var r0 = item.row
-        var c1 = item.col + item.spanX - 1
-        var r1 = item.row + item.spanY - 1
+        val left = item.col
+        val top = item.row
+        val right = item.col + item.spanX - 1
+        val bottom = item.row + item.spanY - 1
+        var c0 = left
+        var r0 = top
+        var c1 = right
+        var r1 = bottom
         when (resizeCorner) {
             0 -> {
-                c0 = min(pc, c1)
-                r0 = min(pr, r1)
+                c0 = min(pc, right)
+                r0 = min(pr, bottom)
             }
             1 -> {
-                c1 = max(pc, c0)
-                r0 = min(pr, r1)
+                c1 = max(pc, left)
+                r0 = min(pr, bottom)
             }
             2 -> {
-                c0 = min(pc, c1)
-                r1 = max(pr, r0)
+                c0 = min(pc, right)
+                r1 = max(pr, top)
             }
             else -> {
-                c1 = max(pc, c0)
-                r1 = max(pr, r0)
+                c1 = max(pc, left)
+                r1 = max(pr, top)
             }
         }
-        val sx = c1 - c0 + 1
-        val sy = r1 - r0 + 1
-        val small = item.type == ItemType.APP || item.type == ItemType.FOLDER
-        val maxX = if (small) 2 else store.cols
-        val maxY = if (small) 2 else store.rows
-        if (sx > maxX || sy > maxY) return
-        if (sx == item.spanX && sy == item.spanY && c0 == item.col && r0 == item.row) return
-        if (!store.isFree(item.page, c0, r0, sx, sy, item)) return
+        var sx = c1 - c0 + 1
+        var sy = r1 - r0 + 1
 
+        if (item.type == ItemType.APP || item.type == ItemType.FOLDER) {
+            // Иконка растягивается пропорционально: обычная (1x1) или большая (2x2)
+            val n = min(2, max(sx, sy))
+            when (resizeCorner) {
+                0 -> {
+                    c0 = right - n + 1
+                    r0 = bottom - n + 1
+                }
+                1 -> {
+                    c0 = left
+                    r0 = bottom - n + 1
+                }
+                2 -> {
+                    c0 = right - n + 1
+                    r0 = top
+                }
+                else -> {
+                    c0 = left
+                    r0 = top
+                }
+            }
+            sx = n
+            sy = n
+        } else {
+            sx = min(sx, store.cols)
+            sy = min(sy, store.rows)
+        }
+
+        if (sx == item.spanX && sy == item.spanY && c0 == item.col && r0 == item.row) return
+        if (!store.inside(c0, r0, sx, sy)) return
+        // Не хватает места — соседние объекты сами перестраиваются
+        if (!store.isFree(item.page, c0, r0, sx, sy, item)) {
+            if (!store.makeRoom(item, item.page, c0, r0, sx, sy)) return
+        }
+        prepareLayoutAnimation()
         item.col = c0
         item.row = r0
         item.spanX = sx
@@ -1778,9 +1969,11 @@ class MainActivity : Activity() {
             } catch (e: Exception) {
                 false
             }
+            if (ok) saveWallpaperCopy(uri)
             mainHandler.post {
                 if (!isDestroyed) {
                     toast(if (ok) R.string.wallpaper_done else R.string.wallpaper_failed)
+                    if (ok) refreshWallpaperLayers(true)
                 }
             }
         }
@@ -1897,6 +2090,157 @@ class MainActivity : Activity() {
         return view
     }
 
+    // ================= Размер иконок и папок, стекло, обои =================
+
+    private fun haptic(view: View, type: Int) {
+        if (config.haptics) view.performHapticFeedback(type)
+    }
+
+    private fun prepareLayoutAnimation() {
+        for (pv in homeAdapter.allPageViews()) pv.animateNextLayout = true
+    }
+
+    private fun updateSizeRow() {
+        val item = if (editMode) selectedItem else null
+        val small = item != null && (item.type == ItemType.APP || item.type == ItemType.FOLDER)
+        sizeRow.visibility = if (small) View.VISIBLE else View.GONE
+        if (item != null && small) {
+            val large = item.spanX >= 2
+            chipSizeNormal.alpha = if (large) 0.5f else 1f
+            chipSizeLarge.alpha = if (large) 1f else 0.5f
+        }
+    }
+
+    /** Кнопки «Обычный» / «Большой» для выбранной иконки или папки. */
+    private fun setSelectedSize(span: Int) {
+        val item = selectedItem ?: return
+        if (item.type != ItemType.APP && item.type != ItemType.FOLDER) return
+        if (item.spanX == span && item.spanY == span) return
+        val col = item.col.coerceIn(0, max(0, store.cols - span))
+        val row = item.row.coerceIn(0, max(0, store.rows - span))
+        if (!store.isFree(item.page, col, row, span, span, item)) {
+            if (!store.makeRoom(item, item.page, col, row, span, span)) {
+                toast(R.string.no_room)
+                return
+            }
+        }
+        prepareLayoutAnimation()
+        item.col = col
+        item.row = row
+        item.spanX = span
+        item.spanY = span
+        store.save()
+        homeAdapter.notifyItemChanged(item.page)
+        updateSizeRow()
+    }
+
+    private fun blurRadius(): Int = when (config.blurLevel) {
+        0 -> 3
+        2 -> 8
+        else -> 5
+    }
+
+    private fun wallpaperBlurRadius(): Int = when (config.blurLevel) {
+        0 -> 4
+        2 -> 10
+        else -> 7
+    }
+
+    private fun libraryBgColor(): Int =
+        if (wallpaperReady || blurSupported) 0x33000000 else 0xF2101014.toInt()
+
+    /** Размытый снимок того, что находится за папкой (рабочий стол или библиотека). */
+    private fun captureBlurred(target: View): Bitmap? {
+        if (target.width <= 0 || target.height <= 0) return null
+        return try {
+            val w = max(1, (target.width * 0.125f).toInt())
+            val h = max(1, (target.height * 0.125f).toInt())
+            val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bitmap)
+            canvas.scale(w.toFloat() / target.width, h.toFloat() / target.height)
+            target.draw(canvas)
+            BlurUtil.blur(bitmap, blurRadius())
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    private fun showBackdrop() {
+        val target = if (libraryOpen) drawer else home
+        val bitmap = captureBlurred(target)
+        backdropTarget = target
+        backdropView.animate().cancel()
+        if (bitmap == null) return
+        backdropView.setImageBitmap(bitmap)
+        backdropView.alpha = 0f
+        backdropView.visibility = View.VISIBLE
+        backdropView.animate().alpha(1f).setDuration(260)
+            .withEndAction { if (folderOpen) target.visibility = View.INVISIBLE }
+            .start()
+    }
+
+    private fun hideBackdrop() {
+        backdropTarget?.visibility = View.VISIBLE
+        backdropTarget = null
+        backdropView.animate().cancel()
+        backdropView.animate().alpha(0f).setDuration(220)
+            .withEndAction {
+                if (!folderOpen) {
+                    backdropView.visibility = View.GONE
+                    backdropView.setImageDrawable(null)
+                }
+            }
+            .start()
+    }
+
+    private fun saveWallpaperCopy(uri: Uri) {
+        if (WallpaperStore.save(applicationContext, uri)) {
+            prefs.edit().putInt(KEY_WP_ID, WallpaperStore.currentId(applicationContext)).apply()
+        }
+    }
+
+    /** Подгружает свою копию обоев, если она совпадает с текущими обоями системы. */
+    private fun refreshWallpaperLayers(force: Boolean = false) {
+        if (executor.isShutdown) return
+        executor.execute {
+            val ctx = applicationContext
+            val currentId = WallpaperStore.currentId(ctx)
+            val valid = WallpaperStore.file(ctx).exists() && currentId != -1 &&
+                currentId == prefs.getInt(KEY_WP_ID, -2)
+            if (!force && valid && wallpaperReady && currentId == loadedWallpaperId) return@execute
+            if (!force && !valid && !wallpaperReady) return@execute
+            if (!valid) {
+                mainHandler.post { if (!isDestroyed) applyWallpaperLayers(null, null, -1) }
+                return@execute
+            }
+            val layers = WallpaperStore.loadLayers(ctx, wallpaperBlurRadius())
+            mainHandler.post {
+                if (!isDestroyed) applyWallpaperLayers(layers?.first, layers?.second, currentId)
+            }
+        }
+    }
+
+    private fun applyWallpaperLayers(full: Bitmap?, blurred: Bitmap?, id: Int) {
+        if (full == null || blurred == null) {
+            wallpaperReady = false
+            loadedWallpaperId = -1
+            wallpaperView.visibility = View.GONE
+            wallpaperView.setImageDrawable(null)
+            wallpaperBlur.visibility = View.GONE
+            wallpaperBlur.setImageDrawable(null)
+        } else {
+            wallpaperView.setImageBitmap(full)
+            wallpaperView.visibility = View.VISIBLE
+            wallpaperBlur.setImageBitmap(blurred)
+            wallpaperBlur.alpha = 0f
+            wallpaperBlur.visibility = View.VISIBLE
+            wallpaperReady = true
+            loadedWallpaperId = id
+        }
+        drawer.setBackgroundColor(libraryBgColor())
+        updateBlur()
+    }
+
     // ================= Мелочи =================
 
     private fun dp(v: Int): Float = v * resources.displayMetrics.density
@@ -1908,6 +2252,7 @@ class MainActivity : Activity() {
         private const val KEY_DOCK = "dock"
         private const val KEY_WIDGETS = "widgets"
         private const val KEY_PENDING_WIDGET = "pending_widget"
+        private const val KEY_WP_ID = "wallpaper_id"
         private const val DOCK_SIZE = 4
         private const val ROWS = 5
         private const val HOME_PAGE = 0

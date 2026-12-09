@@ -18,7 +18,7 @@ class ItemFrame(context: Context, val item: HomeItem) : FrameLayout(context) {
         badge.visibility = GONE
         badge.elevation = 4 * d
         badge.contentDescription = null
-        val size = (24 * d).toInt()
+        val size = (20 * d).toInt()
         addView(badge, LayoutParams(size, size))
     }
 
@@ -53,8 +53,8 @@ class ItemFrame(context: Context, val item: HomeItem) : FrameLayout(context) {
                 v = p
             }
         }
-        badge.translationX = x - 8 * d
-        badge.translationY = y - 8 * d
+        badge.translationX = x - 6 * d
+        badge.translationY = y - 6 * d
     }
 
     override fun onDetachedFromWindow() {

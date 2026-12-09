@@ -26,6 +26,33 @@ class LauncherConfig(private val prefs: SharedPreferences) {
         get() = prefs.getBoolean("show_header", true)
         set(value) = prefs.edit().putBoolean("show_header", value).apply()
 
+    /** Затемнение обоев: 0..3 (0%, 15%, 30%, 45%). */
+    var dimLevel: Int
+        get() = prefs.getInt("dim_level", 0)
+        set(value) = prefs.edit().putInt("dim_level", value).apply()
+
+    var showDock: Boolean
+        get() = prefs.getBoolean("show_dock", true)
+        set(value) = prefs.edit().putBoolean("show_dock", value).apply()
+
+    var showDots: Boolean
+        get() = prefs.getBoolean("show_dots", true)
+        set(value) = prefs.edit().putBoolean("show_dots", value).apply()
+
+    /** Размер подписей: 0 — мелкий, 1 — обычный, 2 — крупный. */
+    var labelSize: Int
+        get() = prefs.getInt("label_size", 1)
+        set(value) = prefs.edit().putInt("label_size", value).apply()
+
+    var haptics: Boolean
+        get() = prefs.getBoolean("haptics", true)
+        set(value) = prefs.edit().putBoolean("haptics", value).apply()
+
+    /** Сила размытия: 0 — слабое, 1 — среднее, 2 — сильное. */
+    var blurLevel: Int
+        get() = prefs.getInt("blur_level", 1)
+        set(value) = prefs.edit().putInt("blur_level", value).apply()
+
     val textColor: Int
         get() = if (darkText) 0xFF1A1A1A.toInt() else Color.WHITE
 }

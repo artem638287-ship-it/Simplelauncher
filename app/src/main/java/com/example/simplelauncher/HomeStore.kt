@@ -167,6 +167,83 @@ class HomeStore(private val prefs: SharedPreferences) {
         return changed
     }
 
+    /**
+     * Освобождает прямоугольник для объекта moving: мешающие объекты переезжают
+     * на ближайшие свободные места (на этой или на другой странице).
+     * Возвращает false, если освободить не удалось (тогда ничего не меняется).
+     */
+    fun makeRoom(moving: HomeItem, page: Int, col: Int, row: Int, sx: Int, sy: Int): Boolean {
+        if (!inside(col, row, sx, sy)) return false
+        val blockers = items
+            .filter {
+                it !== moving && it.page == page &&
+                    col < it.col + it.spanX && col + sx > it.col &&
+                    row < it.row + it.spanY && row + sy > it.row
+            }
+            .sortedByDescending { it.spanX * it.spanY }
+        if (blockers.isEmpty()) return true
+
+        // Временно ставим объект на целевое место, чтобы соседи его не занимали
+        val oldPage = moving.page
+        val oldCol = moving.col
+        val oldRow = moving.row
+        val oldSx = moving.spanX
+        val oldSy = moving.spanY
+        moving.page = page
+        moving.col = col
+        moving.row = row
+        moving.spanX = sx
+        moving.spanY = sy
+
+        val saved = blockers.map { Triple(it.page, it.col, it.row) }
+        for (b in blockers) b.page = -1
+
+        var ok = true
+        for (i in blockers.indices) {
+            val b = blockers[i]
+            val origin = saved[i]
+            val w = min(b.spanX, cols)
+            val h = min(b.spanY, rows)
+            val here = findFreeNear(page, origin.second, origin.third, w, h, null)
+            if (here != null) {
+                b.page = page
+                b.col = here.first
+                b.row = here.second
+                continue
+            }
+            var placed = false
+            for (p in 0..pageCount()) {
+                if (p == page) continue
+                val spot = findFreeNear(p, 0, 0, w, h, null)
+                if (spot != null) {
+                    b.page = p
+                    b.col = spot.first
+                    b.row = spot.second
+                    placed = true
+                    break
+                }
+            }
+            if (!placed) {
+                ok = false
+                break
+            }
+        }
+
+        if (!ok) {
+            for (i in blockers.indices) {
+                blockers[i].page = saved[i].first
+                blockers[i].col = saved[i].second
+                blockers[i].row = saved[i].third
+            }
+        }
+        moving.page = oldPage
+        moving.col = oldCol
+        moving.row = oldRow
+        moving.spanX = oldSx
+        moving.spanY = oldSy
+        return ok
+    }
+
     companion object {
         const val KEY = "home_items"
     }

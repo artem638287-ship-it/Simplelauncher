@@ -67,6 +67,7 @@ class AppAdapter(
         holder.icon.setImageDrawable(app.icon)
         holder.label.text = app.label
         holder.label.setTextColor(Color.WHITE)
+        holder.label.textSize = 10f + config.labelSize
         holder.label.visibility = if (mode == IconMode.DOCK) View.GONE else View.VISIBLE
 
         holder.itemView.setOnClickListener {
