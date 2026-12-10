@@ -11,8 +11,8 @@ android {
         applicationId = "com.example.simplelauncher"
         minSdk = 24
         targetSdk = 34
-        versionCode = 7
-        versionName = "3.1"
+        versionCode = 9
+        versionName = "5.0"
     }
 
     buildTypes {

@@ -39,7 +39,11 @@ class FolderPopup(
     init {
         grid.layoutManager = GridLayoutManager(layer.context, 3)
         grid.adapter = adapter
+        grid.setHasFixedSize(true)
+        grid.setItemViewCacheSize(12)
         layer.setOnClickListener { hide() }
+        // Заранее создаём иконки, чтобы первое открытие папки не подтормаживало
+        grid.post { warmUp() }
         panel.setOnClickListener { }
         titleView.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, st: Int, c: Int, a: Int) {}
@@ -58,6 +62,8 @@ class FolderPopup(
         onTitle: ((String) -> Unit)?
     ) {
         panel.animate().cancel()
+        // Размытие фона запускается сразу, в тот же момент, когда нажали на папку
+        onVisibilityChanged(true)
         source.set(sourceRect)
         titleCallback = onTitle
         suppress = true
@@ -86,13 +92,20 @@ class FolderPopup(
         panel.scaleX = startScale
         panel.scaleY = startScale
         panel.alpha = 0f
+        panel.setLayerType(View.LAYER_TYPE_HARDWARE, null)
         layer.visibility = View.VISIBLE
         panel.animate()
             .translationX(0f).translationY(0f).scaleX(1f).scaleY(1f).alpha(1f)
             .setDuration(340)
-            .setInterpolator(PathInterpolator(0.05f, 0.7f, 0.1f, 1f))
+            .setInterpolator(PathInterpolator(0.32f, 0.72f, 0f, 1f))
+            .withEndAction { panel.setLayerType(View.LAYER_TYPE_NONE, null) }
             .start()
-        onVisibilityChanged(true)
+    }
+
+    private fun warmUp() {
+        val pool = grid.recycledViewPool
+        pool.setMaxRecycledViews(0, 24)
+        for (i in 0 until 12) pool.putRecycledView(adapter.createViewHolder(grid, 0))
     }
 
     fun update(apps: List<AppInfo>) {

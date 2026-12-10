@@ -2,12 +2,11 @@ package com.example.simplelauncher
 
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.drawable.AdaptiveIconDrawable
 import android.graphics.drawable.Drawable
+import android.os.Build
 
-/**
- * Иконки берутся такими, какими их отдаёт система: оригинальные цвета,
- * без собственной обрезки и подложек.
- */
+/** Подготовка иконок: как отдаёт система, либо без маски (для своей формы). */
 object IconFactory {
     private const val SIZE = 144
 
@@ -16,6 +15,26 @@ object IconFactory {
         val canvas = Canvas(bitmap)
         source.setBounds(0, 0, SIZE, SIZE)
         source.draw(canvas)
+        return bitmap
+    }
+
+    /** Адаптивная иконка во весь квадрат (слои фона и переднего плана). Для старых иконок — null. */
+    fun renderFullBleed(source: Drawable): Bitmap? {
+        if (Build.VERSION.SDK_INT < 26 || source !is AdaptiveIconDrawable) return null
+        val bitmap = Bitmap.createBitmap(SIZE, SIZE, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        // Слои занимают 108dp, видимая часть — центральные 72dp
+        val inset = (SIZE * 0.25f).toInt()
+        val background = source.background
+        if (background != null) {
+            background.setBounds(-inset, -inset, SIZE + inset, SIZE + inset)
+            background.draw(canvas)
+        }
+        val foreground = source.foreground
+        if (foreground != null) {
+            foreground.setBounds(-inset, -inset, SIZE + inset, SIZE + inset)
+            foreground.draw(canvas)
+        }
         return bitmap
     }
 

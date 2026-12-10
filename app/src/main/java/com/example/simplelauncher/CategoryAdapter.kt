@@ -11,6 +11,7 @@ class CategoryItem(val category: AppCategory, val title: String, val apps: List<
 
 /** Карточки категорий библиотеки приложений: 4 мини-иконки + название. */
 class CategoryAdapter(
+    private val config: LauncherConfig,
     private val onOpen: (CategoryItem, View) -> Unit,
     private val onLaunch: (AppInfo, View) -> Unit,
     private val onLongClick: (AppInfo, View) -> Unit
@@ -49,7 +50,8 @@ class CategoryAdapter(
                 slot.setOnLongClickListener(null)
             } else {
                 slot.visibility = View.VISIBLE
-                slot.setImageDrawable(app.icon)
+                slot.setImageDrawable(app.iconFor(config.customShape))
+                IconStyle.apply(slot, config)
                 slot.setOnClickListener { onLaunch(app, slot) }
                 slot.setOnLongClickListener {
                     onLongClick(app, slot)

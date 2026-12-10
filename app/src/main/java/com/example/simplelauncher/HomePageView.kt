@@ -4,24 +4,18 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.RectF
-import android.view.View
 import android.view.ViewGroup
 import android.view.animation.DecelerateInterpolator
 import kotlin.math.abs
 import kotlin.math.max
 
 /**
- * Одна страница рабочего стола: свободная сетка, в которой лежат иконки, папки и виджеты.
- * Положение и размер каждого объекта задаются в ячейках (HomeItem.col/row/spanX/spanY).
+ * Одна страница рабочего стола. Объекты лежат в произвольных местах (координаты в dp),
+ * без ячеек и сетки.
  */
 class HomePageView(context: Context) : ViewGroup(context) {
 
-    var cols = 4
-    var rows = 5
-
     private val density = resources.displayMetrics.density
-    val pad: Float = 12 * density
-    private val inset = (2 * density).toInt()
     private val frames = ArrayList<ItemFrame>()
     private var dropRect: RectF? = null
     private var dropMode = 0
@@ -30,6 +24,9 @@ class HomePageView(context: Context) : ViewGroup(context) {
 
     /** Если true, объекты при следующей раскладке плавно "переезжают" на новые места. */
     var animateNextLayout = false
+
+    /** Объект, который не нужно анимировать (его сейчас тянет палец). */
+    var skipAnimationId = -1L
 
     var selectedItem: HomeItem? = null
         set(value) {
@@ -48,17 +45,23 @@ class HomePageView(context: Context) : ViewGroup(context) {
         linePaint.strokeWidth = 2 * density
     }
 
-    fun cellW(): Float = (width - 2 * pad) / cols
+    /** Прямоугольник в пикселях по координатам в dp. */
+    fun rectFor(x: Float, y: Float, w: Float, h: Float): RectF =
+        RectF(x * density, y * density, (x + w) * density, (y + h) * density)
 
-    fun cellH(): Float = (height - 2 * pad) / rows
-
-    fun rectFor(col: Int, row: Int, sx: Int, sy: Int): RectF {
-        val cw = cellW()
-        val ch = cellH()
-        return RectF(pad + col * cw, pad + row * ch, pad + (col + sx) * cw, pad + (row + sy) * ch)
+    private fun rectIn(item: HomeItem, pw: Int, ph: Int): RectF {
+        val w = item.w * density
+        val h = item.h * density
+        var left = item.x * density
+        var top = item.y * density
+        if (pw > 0 && ph > 0) {
+            left = left.coerceIn(0f, max(0f, pw - w))
+            top = top.coerceIn(0f, max(0f, ph - h))
+        }
+        return RectF(left, top, left + w, top + h)
     }
 
-    fun rectOf(item: HomeItem): RectF = rectFor(item.col, item.row, item.spanX, item.spanY)
+    fun rectOf(item: HomeItem): RectF = rectIn(item, width, height)
 
     fun setFrames(list: List<ItemFrame>) {
         removeAllViews()
@@ -100,9 +103,7 @@ class HomePageView(context: Context) : ViewGroup(context) {
     private fun selectionRect(): RectF? {
         val sel = selectedItem ?: return null
         if (frames.none { it.item === sel }) return null
-        val r = rectOf(sel)
-        r.inset(inset.toFloat(), inset.toFloat())
-        return r
+        return rectOf(sel)
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
@@ -110,9 +111,8 @@ class HomePageView(context: Context) : ViewGroup(context) {
         val h = MeasureSpec.getSize(heightMeasureSpec)
         setMeasuredDimension(w, h)
         for (f in frames) {
-            val r = rectOf(f.item)
-            val fw = max(0, r.width().toInt() - 2 * inset)
-            val fh = max(0, r.height().toInt() - 2 * inset)
+            val fw = max(1, (f.item.w * density).toInt())
+            val fh = max(1, (f.item.h * density).toInt())
             f.measure(
                 MeasureSpec.makeMeasureSpec(fw, MeasureSpec.EXACTLY),
                 MeasureSpec.makeMeasureSpec(fh, MeasureSpec.EXACTLY)
@@ -124,14 +124,16 @@ class HomePageView(context: Context) : ViewGroup(context) {
         val animate = animateNextLayout
         animateNextLayout = false
         for (f in frames) {
-            val rect = rectOf(f.item)
-            val left = rect.left.toInt() + inset
-            val top = rect.top.toInt() + inset
+            val rect = rectIn(f.item, r - l, b - t)
+            val left = rect.left.toInt()
+            val top = rect.top.toInt()
             f.layout(left, top, left + f.measuredWidth, top + f.measuredHeight)
             val id = f.item.id
             val oldLeft = lastLeft[id]
             val oldTop = lastTop[id]
-            if (animate && oldLeft != null && oldTop != null && (oldLeft != left || oldTop != top)) {
+            if (animate && id != skipAnimationId && oldLeft != null && oldTop != null &&
+                (oldLeft != left || oldTop != top)
+            ) {
                 f.translationX = (oldLeft - left).toFloat()
                 f.translationY = (oldTop - top).toFloat()
                 f.animate().translationX(0f).translationY(0f).setDuration(280)
@@ -150,7 +152,7 @@ class HomePageView(context: Context) : ViewGroup(context) {
 
     private fun drawDrop(canvas: Canvas) {
         val r = dropRect ?: return
-        val radius = 22 * density
+        val radius = 20 * density
         val fill: Int
         val stroke: Int
         when (dropMode) {
@@ -179,7 +181,7 @@ class HomePageView(context: Context) : ViewGroup(context) {
 
     private fun drawSelection(canvas: Canvas) {
         val r = selectionRect() ?: return
-        val radius = 22 * density
+        val radius = 20 * density
         linePaint.color = 0xFFFFFFFF.toInt()
         canvas.drawRoundRect(r, radius, radius, linePaint)
         val xs = floatArrayOf(r.left, r.right, r.left, r.right)
@@ -187,14 +189,11 @@ class HomePageView(context: Context) : ViewGroup(context) {
         for (i in 0 until 4) {
             handlePaint.style = Paint.Style.FILL
             handlePaint.color = 0xFFFFFFFF.toInt()
-            canvas.drawCircle(xs[i], ys[i], 8 * density, handlePaint)
+            canvas.drawCircle(xs[i], ys[i], 9 * density, handlePaint)
             handlePaint.style = Paint.Style.STROKE
             handlePaint.strokeWidth = density
             handlePaint.color = 0x66000000
-            canvas.drawCircle(xs[i], ys[i], 8 * density, handlePaint)
+            canvas.drawCircle(xs[i], ys[i], 9 * density, handlePaint)
         }
     }
-
-    @Suppress("unused")
-    private fun unusedView(v: View) = v
 }

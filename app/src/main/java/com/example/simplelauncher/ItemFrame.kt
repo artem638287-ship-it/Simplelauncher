@@ -31,7 +31,7 @@ class ItemFrame(context: Context, val item: HomeItem) : FrameLayout(context) {
         badge.setImageResource(if (closeBadge) R.drawable.ic_badge_close else R.drawable.ic_badge_minus)
         badge.visibility = if (on) VISIBLE else GONE
         if (on) {
-            val small = item.spanX == 1 && item.spanY == 1
+            val small = (item.type == ItemType.APP || item.type == ItemType.FOLDER) && item.scale <= 1.5f
             Jiggle.start(this, if (small) 2.2f else 0.9f)
         } else {
             Jiggle.stop(this)

@@ -6,14 +6,35 @@ import android.graphics.Color
 /** Настройки внешнего вида. Хранятся в SharedPreferences. */
 class LauncherConfig(private val prefs: SharedPreferences) {
 
+    /** Размер иконок в dp (ползунок 32..140). */
     var iconSizeDp: Int
-        get() = prefs.getInt("icon_size", 48)
-        set(value) = prefs.edit().putInt("icon_size", value).apply()
+        get() = prefs.getInt("icon_size", 48).coerceIn(32, 140)
+        set(value) = prefs.edit().putInt("icon_size", value.coerceIn(32, 140)).apply()
+
+    /** Если true — форма иконок своя (радиус из ползунка), иначе системная. */
+    var customShape: Boolean
+        get() = prefs.getBoolean("custom_shape", false)
+        set(value) = prefs.edit().putBoolean("custom_shape", value).apply()
+
+    /** Скругление углов в процентах: 0 — прямые углы, 50 — круг. */
+    var iconRadius: Int
+        get() = prefs.getInt("icon_radius", 22).coerceIn(0, 50)
+        set(value) = prefs.edit().putInt("icon_radius", value.coerceIn(0, 50)).apply()
+
+    /** 0 — оригинальные цвета, 1 — чёрно-белые, 2 — монохром одного оттенка. */
+    var iconColorMode: Int
+        get() = prefs.getInt("icon_color_mode", 0)
+        set(value) = prefs.edit().putInt("icon_color_mode", value).apply()
+
+    var iconTint: Int
+        get() = prefs.getInt("icon_tint", 0)
+        set(value) = prefs.edit().putInt("icon_tint", value).apply()
 
     var showLabels: Boolean
         get() = prefs.getBoolean("show_labels", true)
         set(value) = prefs.edit().putBoolean("show_labels", value).apply()
 
+    /** Столбцы старой сетки: нужны только для переноса данных из прошлых версий. */
     var columns: Int
         get() = prefs.getInt("columns", 4)
         set(value) = prefs.edit().putInt("columns", value).apply()

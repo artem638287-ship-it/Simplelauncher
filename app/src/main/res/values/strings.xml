@@ -116,4 +116,5 @@
         <item>среднее</item>
         <item>сильное</item>
     </string-array>
+    <string name="arrange">Упорядочить</string>
 </resources>

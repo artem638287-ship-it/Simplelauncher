@@ -54,8 +54,8 @@ class AppAdapter(
     override fun onBindViewHolder(holder: VH, position: Int) {
         val app = items[position]
 
-        var sizeDp = config.iconSizeDp
-        if (mode == IconMode.DOCK) sizeDp = minOf(sizeDp, 48)
+        // В доке и в списках иконки ограничены по размеру, чтобы помещались в ряд
+        val sizeDp = minOf(config.iconSizeDp, if (mode == IconMode.DOCK) 60 else 72)
         val px = (sizeDp * holder.itemView.resources.displayMetrics.density).toInt()
         val lp = holder.icon.layoutParams
         if (lp.width != px || lp.height != px) {
@@ -64,7 +64,8 @@ class AppAdapter(
             holder.icon.layoutParams = lp
         }
 
-        holder.icon.setImageDrawable(app.icon)
+        holder.icon.setImageDrawable(app.iconFor(config.customShape))
+        IconStyle.apply(holder.icon, config)
         holder.label.text = app.label
         holder.label.setTextColor(Color.WHITE)
         holder.label.textSize = 10f + config.labelSize

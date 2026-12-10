@@ -69,8 +69,8 @@ class MainActivity : Activity() {
 
     private class DropTarget(
         val page: Int,
-        val col: Int,
-        val row: Int,
+        val x: Float,
+        val y: Float,
         val merge: HomeItem?,
         val valid: Boolean,
         val reflow: Boolean = false
@@ -189,6 +189,8 @@ class MainActivity : Activity() {
     private var backdropTarget: View? = null
     @Volatile private var wallpaperReady = false
     private var loadedWallpaperId = -1
+    private var depthView: View? = null
+    private var loadRetries = 0
 
     private val pageBinder = object : PageBinder {
         override fun pageCount(): Int = store.pageCount() + (if (editMode) 1 else 0)
@@ -245,9 +247,8 @@ class MainActivity : Activity() {
         prefs = getSharedPreferences("launcher", MODE_PRIVATE)
         config = LauncherConfig(prefs)
         store = HomeStore(prefs)
-        store.cols = config.columns
-        store.rows = ROWS
         store.load()
+        applyMetricsAll()
         pendingWidgetId = savedInstanceState?.getInt(KEY_PENDING_WIDGET, -1) ?: -1
         touchSlop = ViewConfiguration.get(this).scaledTouchSlop
         blurSupported = Build.VERSION.SDK_INT >= 31 && windowManager.isCrossWindowBlurEnabled
@@ -348,7 +349,7 @@ class MainActivity : Activity() {
     private fun setupLibrary() {
         drawer.setBackgroundColor(libraryBgColor())
 
-        categoryAdapter = CategoryAdapter(::openCategory, ::launch, ::showLibraryMenu)
+        categoryAdapter = CategoryAdapter(config, ::openCategory, ::launch, ::showLibraryMenu)
         categoryGrid.layoutManager = GridLayoutManager(this, 2)
         categoryGrid.adapter = categoryAdapter
 
@@ -380,7 +381,7 @@ class MainActivity : Activity() {
             if (!open) onFolderClosed()
             updateBlur()
         }
-        launchAnimator = LaunchAnimator(root, findViewById(R.id.launchOverlay))
+        launchAnimator = LaunchAnimator(root, findViewById(R.id.launchOverlay)) { t -> applyLaunchDepth(t) }
     }
 
     private fun setupEditor() {
@@ -409,13 +410,7 @@ class MainActivity : Activity() {
             }
             afterStyleChange()
         }
-        chipGrid.setOnClickListener {
-            config.columns = if (config.columns == 4) 5 else 4
-            store.cols = config.columns
-            store.relayout()
-            store.save()
-            afterStyleChange()
-        }
+        chipGrid.setOnClickListener { arrangeAll() }
 
         chipClockStyle.setOnClickListener {
             changeClock { it.clockStyle = (it.clockStyle + 1) % ClockWidgetView.STYLE_COUNT }
@@ -427,8 +422,8 @@ class MainActivity : Activity() {
             changeClock { it.clockColor = (it.clockColor + 1) % ClockWidgetView.COLORS.size }
         }
 
-        chipSizeNormal.setOnClickListener { setSelectedSize(1) }
-        chipSizeLarge.setOnClickListener { setSelectedSize(2) }
+        chipSizeNormal.setOnClickListener { setSelectedSize(1f) }
+        chipSizeLarge.setOnClickListener { setSelectedSize(2f) }
         chipDim.setOnClickListener {
             config.dimLevel = (config.dimLevel + 1) % 4
             afterStyleChange()
@@ -713,12 +708,20 @@ class MainActivity : Activity() {
             refresh()
             return
         }
+        if (pager.width == 0 && loadRetries < 5) {
+            // Экран ещё не измерен — ждём первой раскладки, чтобы знать размер страницы
+            loadRetries++
+            pager.post { onAppsLoaded() }
+            return
+        }
+        migrateLegacyItems()
         if (!store.hasData()) {
             if (prefs.contains(KEY_DOCK)) migrateFromV4() else pinDefaults()
             return
         }
         var changed = store.prune(allApps.map { it.component.flattenToString() }.toSet())
         if (pruneStaleWidgets()) changed = true
+        applyMetricsAll()
         if (changed) store.save()
         refresh()
     }
@@ -775,9 +778,14 @@ class MainActivity : Activity() {
 
     private fun addAppItem(flat: String): Boolean {
         if (store.items.any { it.type == ItemType.APP && it.component == flat }) return false
-        val spot = store.findFree(1, 1, 0)
-        val item = HomeItem(store.newId(), ItemType.APP, spot.first, spot.second, spot.third)
+        val (pw, ph) = pageSizeDp()
+        val item = HomeItem(store.newId(), ItemType.APP, 0)
         item.component = flat
+        applyMetrics(item)
+        val spot = store.findFree(item.w, item.h, 0, pw, ph)
+        item.page = spot.first
+        item.x = spot.second
+        item.y = spot.third
         store.items.add(item)
         return true
     }
@@ -826,6 +834,8 @@ class MainActivity : Activity() {
             }
         }
         for (app in desk) addAppItem(app.component.flattenToString())
+        val (arrangeW, arrangeH) = pageSizeDp()
+        store.arrange(arrangeW, arrangeH)
         store.save()
         writeList(KEY_DOCK, dockApps.map { it.component })
     }
@@ -833,15 +843,22 @@ class MainActivity : Activity() {
     // Данные из прошлой версии (v4): список значков и виджетов
     private fun migrateFromV4() {
         for (c in readList(KEY_PINNED)) addAppItem(c.flattenToString())
+        val (pw, ph) = pageSizeDp()
         for (id in readWidgetIds()) {
             val info: AppWidgetProviderInfo? =
                 try { widgetManager.getAppWidgetInfo(id) } catch (e: Exception) { null }
             if (info == null) continue
-            val spot = store.findFree(2, 2, 0)
-            val item = HomeItem(store.newId(), ItemType.WIDGET, spot.first, spot.second, spot.third, 2, 2)
+            val item = HomeItem(store.newId(), ItemType.WIDGET, 0)
             item.widgetId = id
+            item.w = min(pw - 20f, 170f)
+            item.h = 130f
+            val spot = store.findFree(item.w, item.h, 0, pw, ph)
+            item.page = spot.first
+            item.x = spot.second
+            item.y = spot.third
             store.items.add(item)
         }
+        store.arrange(pw, ph)
         store.save()
         refresh()
     }
@@ -862,8 +879,6 @@ class MainActivity : Activity() {
     }
 
     private fun bindHomePage(page: Int, view: HomePageView) {
-        view.cols = store.cols
-        view.rows = store.rows
         val frames = ArrayList<ItemFrame>()
         for (item in store.itemsOn(page)) {
             val frame = buildFrame(item)
@@ -918,11 +933,8 @@ class MainActivity : Activity() {
         val iconHolder = content.findViewById<View>(R.id.iconHolder)
         val label = content.findViewById<TextView>(R.id.label)
 
-        // Размер иконки растёт вместе с размером объекта (1x1, 2x2)
-        var baseDp = config.iconSizeDp
-        if (config.columns >= 5) baseDp = min(baseDp, 48)
-        val span = min(item.spanX, item.spanY)
-        val px = (baseDp * span * resources.displayMetrics.density).toInt()
+        // Размер иконки берётся из настроек и масштаба объекта; сетки нет
+        val px = (config.iconSizeDp * item.scale * resources.displayMetrics.density).toInt()
 
         if (item.type == ItemType.APP) {
             val app = appByFlat(item.component) ?: return false
@@ -1046,16 +1058,17 @@ class MainActivity : Activity() {
         pendingRemoval = null
         mainHandler.removeCallbacks(undoRunnable)
         hideUndoNow()
-        if (!store.isFree(item.page, item.col, item.row, item.spanX, item.spanY, null)) {
-            val spot = store.findFreeNear(item.page, item.col, item.row, item.spanX, item.spanY, null)
+        val (pw, ph) = pageSizeDp()
+        if (!store.isFree(item.page, item.x, item.y, item.w, item.h, null)) {
+            val spot = store.findFreeNear(item.page, item.x, item.y, item.w, item.h, null, pw, ph)
             if (spot != null) {
-                item.col = spot.first
-                item.row = spot.second
+                item.x = spot.x
+                item.y = spot.y
             } else {
-                val free = store.findFree(item.spanX, item.spanY, item.page)
+                val free = store.findFree(item.w, item.h, item.page, pw, ph)
                 item.page = free.first
-                item.col = free.second
-                item.row = free.third
+                item.x = free.second
+                item.y = free.third
             }
         }
         store.items.add(item)
@@ -1088,21 +1101,26 @@ class MainActivity : Activity() {
             target.apps.add(dragged.component)
             store.items.remove(dragged)
         } else {
-            val folder = HomeItem(store.newId(), ItemType.FOLDER, target.page, target.col, target.row)
+            val folder = HomeItem(store.newId(), ItemType.FOLDER, target.page, target.x, target.y)
+            folder.scale = target.scale
             folder.title = getString(R.string.folder_default)
             folder.apps.add(target.component)
             folder.apps.add(dragged.component)
+            applyMetrics(folder)
+            folder.x = target.x + (target.w - folder.w) / 2f
+            folder.y = target.y + (target.h - folder.h) / 2f
             store.items.remove(target)
             store.items.remove(dragged)
             store.items.add(folder)
         }
     }
 
-    /** Новый объект на ближайшем свободном месте текущей страницы. */
-    private fun placeNewItem(type: ItemType, sx: Int, sy: Int, init: (HomeItem) -> Unit): HomeItem {
-        val w = min(sx, store.cols)
-        val h = min(sy, store.rows)
-        val spot = store.findFree(w, h, pager.currentItem)
+    /** Новый объект на ближайшем свободном месте текущей страницы (размеры в dp). */
+    private fun placeNewItem(type: ItemType, wDp: Float, hDp: Float, init: (HomeItem) -> Unit): HomeItem {
+        val (pw, ph) = pageSizeDp()
+        val w = min(wDp, pw)
+        val h = min(hDp, ph)
+        val spot = store.findFree(w, h, pager.currentItem, pw, ph)
         val item = HomeItem(store.newId(), type, spot.first, spot.second, spot.third, w, h)
         init(item)
         store.items.add(item)
@@ -1173,8 +1191,11 @@ class MainActivity : Activity() {
             val last = folder.apps.firstOrNull()
             store.items.remove(folder)
             if (last != null) {
-                val single = HomeItem(store.newId(), ItemType.APP, folder.page, folder.col, folder.row)
+                val single = HomeItem(store.newId(), ItemType.APP, folder.page, folder.x, folder.y)
                 single.component = last
+                applyMetrics(single)
+                single.x = folder.x + (folder.w - single.w) / 2f
+                single.y = folder.y + (folder.h - single.h) / 2f
                 store.items.add(single)
             }
             folderPopup.hide()
@@ -1293,8 +1314,8 @@ class MainActivity : Activity() {
             .addCategory(Intent.CATEGORY_LAUNCHER)
             .setComponent(app.component)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
-        // Приложение стартует только после того, как анимация доиграла до конца
-        launchAnimator.open(app, source) {
+        // Окно вылетает из иконки и разворачивается на весь экран; приложение стартует в конце
+        launchAnimator.open(app, app.icon, null, 0.2237f, source) {
             try {
                 val options = ActivityOptions.makeCustomAnimation(
                     this, R.anim.app_open_enter, R.anim.app_open_exit
@@ -1484,6 +1505,12 @@ class MainActivity : Activity() {
     }
 
     private fun afterStyleChange() {
+        // Размеры объектов зависят от настроек: пересчитываем и разводим наложившиеся
+        applyMetricsAll()
+        val (pw, ph) = pageSizeDp()
+        store.fixOverlaps(pw, ph)
+        store.save()
+        prepareLayoutAnimation()
         applyColors()
         updateChips()
         refresh(true)
@@ -1517,7 +1544,7 @@ class MainActivity : Activity() {
             getString(if (config.darkText) R.string.color_dark else R.string.color_white)
         )
         chipSize.text = getString(R.string.chip_size, sizeName())
-        chipGrid.text = getString(R.string.chip_grid, config.columns, ROWS)
+        chipGrid.text = getString(R.string.arrange)
         val dims = resources.getStringArray(R.array.dim_levels)
         chipDim.text = getString(R.string.chip_dim, dims[config.dimLevel % dims.size])
         chipDock.text = getString(R.string.chip_dock, onOff(config.showDock))
@@ -1729,46 +1756,43 @@ class MainActivity : Activity() {
         if (target != null) {
             val merge = target.merge
             val rect = if (merge != null) pv.rectOf(merge)
-            else pv.rectFor(target.col, target.row, item.spanX, item.spanY)
+            else pv.rectFor(target.x, target.y, item.w, item.h)
             pv.setDrop(rect, if (merge != null) 1 else if (!target.valid) 2 else if (target.reflow) 3 else 0)
         }
     }
 
+    private fun isLarge(item: HomeItem): Boolean =
+        item.type == ItemType.WIDGET || item.type == ItemType.CLOCK || item.scale > 1.01f
+
     private fun computeDrop(rawX: Float, rawY: Float, item: HomeItem): DropTarget? {
         val pv = currentPageView() ?: return null
+        if (pv.width <= 0 || pv.height <= 0) return null
         val page = pager.currentItem
-        val cw = pv.cellW()
-        val ch = pv.cellH()
-        if (cw <= 0f || ch <= 0f) return null
-        val p = toPage(pv, rawX, rawY)
+        val d = resources.displayMetrics.density
         val s = pager.scaleX
+        val p = toPage(pv, rawX, rawY)
+        val pw = pv.width / d
+        val ph = pv.height / d
 
         // Иконку можно бросить на другую иконку или папку — получится папка
-        if (item.type == ItemType.APP && item.spanX == 1 && item.spanY == 1) {
-            val pc = floor((p.x - pv.pad) / cw).toInt()
-            val pr = floor((p.y - pv.pad) / ch).toInt()
-            val under = store.itemAt(page, pc, pr, item)
+        if (item.type == ItemType.APP && !isLarge(item)) {
+            val under = store.itemAtPoint(page, p.x / d, p.y / d, item)
             if (under != null && (under.type == ItemType.APP || under.type == ItemType.FOLDER)) {
-                val rect = pv.rectOf(under)
-                val inner = RectF(rect)
-                inner.inset(rect.width() * 0.2f, rect.height() * 0.2f)
-                if (inner.contains(p.x, p.y)) return DropTarget(page, under.col, under.row, under, true)
+                val inner = RectF(pv.rectOf(under))
+                inner.inset(inner.width() * 0.22f, inner.height() * 0.22f)
+                if (inner.contains(p.x, p.y)) return DropTarget(page, under.x, under.y, under, true)
             }
         }
 
-        var col = Math.round((p.x - dragOffX / s - pv.pad) / cw)
-        var row = Math.round((p.y - dragOffY / s - pv.pad) / ch)
-        col = col.coerceIn(0, max(0, store.cols - item.spanX))
-        row = row.coerceIn(0, max(0, store.rows - item.spanY))
-        if (store.isFree(page, col, row, item.spanX, item.spanY, item)) {
-            return DropTarget(page, col, row, null, true)
-        }
-        if (item.spanX > 1 || item.spanY > 1) {
-            return DropTarget(page, col, row, null, true, true)
-        }
-        val spot = store.findFreeNear(page, col, row, item.spanX, item.spanY, item)
-        return if (spot != null) DropTarget(page, spot.first, spot.second, null, true)
-        else DropTarget(page, col, row, null, false)
+        // Свободное положение: объект встаёт ровно туда, куда его отпустили
+        val x = ((p.x - dragOffX / s) / d).coerceIn(0f, max(0f, pw - item.w))
+        val y = ((p.y - dragOffY / s) / d).coerceIn(0f, max(0f, ph - item.h))
+        if (store.isFree(page, x, y, item.w, item.h, item)) return DropTarget(page, x, y, null, true)
+        // Большие объекты сами раздвигают соседей, маленькие встают вплотную рядом
+        if (isLarge(item)) return DropTarget(page, x, y, null, true, true)
+        val spot = store.findFreeNear(page, x, y, item.w, item.h, item, pw, ph)
+        return if (spot != null) DropTarget(page, spot.x, spot.y, null, true)
+        else DropTarget(page, x, y, null, false)
     }
 
     private fun endDrag(cancelled: Boolean) {
@@ -1785,6 +1809,7 @@ class MainActivity : Activity() {
         val rootLoc = IntArray(2)
         root.getLocationOnScreen(rootLoc)
         val s = pager.scaleX
+        val d = resources.displayMetrics.density
 
         var destX = dragOrigX
         var destY = dragOrigY
@@ -1802,22 +1827,20 @@ class MainActivity : Activity() {
                 fade = true
                 mergeItems(merge, item)
             } else {
-                val rect = pv.rectFor(target.col, target.row, item.spanX, item.spanY)
-                destX = pvLoc[0] + (rect.left + dp(2)) * s - rootLoc[0]
-                destY = pvLoc[1] + (rect.top + dp(2)) * s - rootLoc[1]
                 var placed = true
                 if (target.reflow) {
                     prepareLayoutAnimation()
-                    placed = store.makeRoom(item, target.page, target.col, target.row, item.spanX, item.spanY)
+                    placed = store.makeRoom(
+                        item, target.page, target.x, target.y, item.w, item.h, pv.width / d, pv.height / d
+                    )
                 }
                 if (placed) {
+                    destX = pvLoc[0] + target.x * d * s - rootLoc[0]
+                    destY = pvLoc[1] + target.y * d * s - rootLoc[1]
                     item.page = target.page
-                    item.col = target.col
-                    item.row = target.row
+                    item.x = target.x
+                    item.y = target.y
                 } else {
-                    destX = dragOrigX
-                    destY = dragOrigY
-                    destScale = s
                     toast(R.string.no_room)
                 }
             }
@@ -1845,82 +1868,99 @@ class MainActivity : Activity() {
     private fun updateResize(rawX: Float, rawY: Float) {
         val item = touchItem ?: return
         val pv = currentPageView() ?: return
-        val cw = pv.cellW()
-        val ch = pv.cellH()
-        if (cw <= 0f || ch <= 0f) return
+        if (pv.width <= 0 || pv.height <= 0) return
+        val d = resources.displayMetrics.density
         val p = toPage(pv, rawX, rawY)
-        val pc = floor((p.x - pv.pad) / cw).toInt().coerceIn(0, store.cols - 1)
-        val pr = floor((p.y - pv.pad) / ch).toInt().coerceIn(0, store.rows - 1)
+        val px = p.x / d
+        val py = p.y / d
+        val pw = pv.width / d
+        val ph = pv.height / d
 
-        val left = item.col
-        val top = item.row
-        val right = item.col + item.spanX - 1
-        val bottom = item.row + item.spanY - 1
-        var c0 = left
-        var r0 = top
-        var c1 = right
-        var r1 = bottom
-        when (resizeCorner) {
-            0 -> {
-                c0 = min(pc, right)
-                r0 = min(pr, bottom)
-            }
-            1 -> {
-                c1 = max(pc, left)
-                r0 = min(pr, bottom)
-            }
-            2 -> {
-                c0 = min(pc, right)
-                r1 = max(pr, top)
-            }
-            else -> {
-                c1 = max(pc, left)
-                r1 = max(pr, top)
-            }
-        }
-        var sx = c1 - c0 + 1
-        var sy = r1 - r0 + 1
+        val left = item.x
+        val top = item.y
+        val right = item.x + item.w
+        val bottom = item.y + item.h
+        var nx = left
+        var ny = top
+        var nw = item.w
+        var nh = item.h
+        var nScale = item.scale
 
         if (item.type == ItemType.APP || item.type == ItemType.FOLDER) {
-            // Иконка растягивается пропорционально: обычная (1x1) или большая (2x2)
-            val n = min(2, max(sx, sy))
+            // Иконка и папка растягиваются пропорционально за любой угол
+            val targetW = (if (resizeCorner == 0 || resizeCorner == 2) right - px else px - left)
+                .coerceAtLeast(24f)
+            val targetH = (if (resizeCorner == 0 || resizeCorner == 1) bottom - py else py - top)
+                .coerceAtLeast(24f)
+            val icon = config.iconSizeDp.toFloat()
+            val byW = (targetW - 20f) / icon
+            val byH = (targetH - labelBlockDp() - 12f) / icon
+            nScale = max(byW, byH).coerceIn(0.5f, 4f)
+            nw = boxW(nScale)
+            nh = boxH(nScale)
+            nx = if (resizeCorner == 0 || resizeCorner == 2) right - nw else left
+            ny = if (resizeCorner == 0 || resizeCorner == 1) bottom - nh else top
+        } else {
+            // Виджеты и часы тянутся свободно, на любой размер
+            val minSize = 56f
+            var l = left
+            var t = top
+            var r = right
+            var b = bottom
             when (resizeCorner) {
                 0 -> {
-                    c0 = right - n + 1
-                    r0 = bottom - n + 1
+                    l = min(px, right - minSize)
+                    t = min(py, bottom - minSize)
                 }
                 1 -> {
-                    c0 = left
-                    r0 = bottom - n + 1
+                    r = max(px, left + minSize)
+                    t = min(py, bottom - minSize)
                 }
                 2 -> {
-                    c0 = right - n + 1
-                    r0 = top
+                    l = min(px, right - minSize)
+                    b = max(py, top + minSize)
                 }
                 else -> {
-                    c0 = left
-                    r0 = top
+                    r = max(px, left + minSize)
+                    b = max(py, top + minSize)
                 }
             }
-            sx = n
-            sy = n
-        } else {
-            sx = min(sx, store.cols)
-            sy = min(sy, store.rows)
+            l = l.coerceAtLeast(0f)
+            t = t.coerceAtLeast(0f)
+            r = r.coerceAtMost(pw)
+            b = b.coerceAtMost(ph)
+            nx = l
+            ny = t
+            nw = r - l
+            nh = b - t
         }
 
-        if (sx == item.spanX && sy == item.spanY && c0 == item.col && r0 == item.row) return
-        if (!store.inside(c0, r0, sx, sy)) return
-        // Не хватает места — соседние объекты сами перестраиваются
-        if (!store.isFree(item.page, c0, r0, sx, sy, item)) {
-            if (!store.makeRoom(item, item.page, c0, r0, sx, sy)) return
+        if (nx < -0.5f || ny < -0.5f || nx + nw > pw + 0.5f || ny + nh > ph + 0.5f) return
+        if (abs(nx - item.x) < 0.5f && abs(ny - item.y) < 0.5f &&
+            abs(nw - item.w) < 0.5f && abs(nh - item.h) < 0.5f
+        ) return
+        // Не хватает места — соседние объекты сами раздвигаются
+        if (!store.isFree(item.page, nx, ny, nw, nh, item)) {
+            if (!store.makeRoom(item, item.page, nx, ny, nw, nh, pw, ph)) return
+            prepareLayoutAnimation(item.id)
         }
-        prepareLayoutAnimation()
-        item.col = c0
-        item.row = r0
-        item.spanX = sx
-        item.spanY = sy
-        homeAdapter.notifyItemChanged(item.page)
+        item.x = nx
+        item.y = ny
+        item.w = nw
+        item.h = nh
+        item.scale = nScale
+
+        // Обновляем уже созданные view без пересборки страницы — так без рывков
+        val frame = pv.frameOf(item)
+        if (frame != null && (item.type == ItemType.APP || item.type == ItemType.FOLDER)) {
+            val content = frame.getChildAt(0)
+            val iconPx = (config.iconSizeDp * item.scale * d).toInt()
+            val icon = content.findViewById<View>(R.id.icon)
+            val folderIcon = content.findViewById<View>(R.id.folderIcon)
+            val target = if (item.type == ItemType.APP) icon else folderIcon
+            if (target != null) setSquare(target, iconPx)
+        }
+        pv.requestLayout()
     }
 
     // ================= Батарея =================
@@ -2020,8 +2060,18 @@ class MainActivity : Activity() {
     }
 
     private fun addClockWidget(style: Int) {
-        val sx = if (style == 2) 4 else 2
-        placeNewItem(ItemType.CLOCK, sx, 2) { it.clockStyle = style }
+        val (pw, _) = pageSizeDp()
+        val w = when (style) {
+            1 -> 150f
+            2 -> pw - 20f
+            else -> 180f
+        }
+        val h = when (style) {
+            1 -> 150f
+            2 -> 120f
+            else -> 110f
+        }
+        placeNewItem(ItemType.CLOCK, w, h) { it.clockStyle = style }
     }
 
     private fun startAddWidget(provider: AppWidgetProviderInfo) {
@@ -2064,14 +2114,11 @@ class MainActivity : Activity() {
             toast(R.string.widget_failed)
             return
         }
-        val pv = currentPageView()
-        val cw = if (pv != null && pv.width > 0) pv.cellW()
-        else resources.displayMetrics.widthPixels.toFloat() / store.cols
-        val ch = if (pv != null && pv.height > 0) pv.cellH()
-        else resources.displayMetrics.heightPixels * 0.5f / store.rows
-        val sx = ceil(info.minWidth / cw).toInt().coerceIn(1, store.cols)
-        val sy = ceil(info.minHeight / ch).toInt().coerceIn(1, store.rows)
-        placeNewItem(ItemType.WIDGET, sx, sy) { it.widgetId = id }
+        val d = resources.displayMetrics.density
+        val (pw, ph) = pageSizeDp()
+        val w = (info.minWidth / d).coerceIn(56f, pw - 8f)
+        val h = (info.minHeight / d).coerceIn(56f, ph - 8f)
+        placeNewItem(ItemType.WIDGET, w, h) { it.widgetId = id }
     }
 
     private fun createWidgetView(id: Int, info: AppWidgetProviderInfo): AppWidgetHostView {
@@ -2096,8 +2143,11 @@ class MainActivity : Activity() {
         if (config.haptics) view.performHapticFeedback(type)
     }
 
-    private fun prepareLayoutAnimation() {
-        for (pv in homeAdapter.allPageViews()) pv.animateNextLayout = true
+    private fun prepareLayoutAnimation(skipId: Long = -1L) {
+        for (pv in homeAdapter.allPageViews()) {
+            pv.animateNextLayout = true
+            pv.skipAnimationId = skipId
+        }
     }
 
     private fun updateSizeRow() {
@@ -2105,30 +2155,35 @@ class MainActivity : Activity() {
         val small = item != null && (item.type == ItemType.APP || item.type == ItemType.FOLDER)
         sizeRow.visibility = if (small) View.VISIBLE else View.GONE
         if (item != null && small) {
-            val large = item.spanX >= 2
+            val large = item.scale >= 1.5f
             chipSizeNormal.alpha = if (large) 0.5f else 1f
             chipSizeLarge.alpha = if (large) 1f else 0.5f
         }
     }
 
     /** Кнопки «Обычный» / «Большой» для выбранной иконки или папки. */
-    private fun setSelectedSize(span: Int) {
+    private fun setSelectedSize(scale: Float) {
         val item = selectedItem ?: return
         if (item.type != ItemType.APP && item.type != ItemType.FOLDER) return
-        if (item.spanX == span && item.spanY == span) return
-        val col = item.col.coerceIn(0, max(0, store.cols - span))
-        val row = item.row.coerceIn(0, max(0, store.rows - span))
-        if (!store.isFree(item.page, col, row, span, span, item)) {
-            if (!store.makeRoom(item, item.page, col, row, span, span)) {
+        if (abs(item.scale - scale) < 0.01f) return
+        val (pw, ph) = pageSizeDp()
+        val nw = boxW(scale)
+        val nh = boxH(scale)
+        // Иконка растёт вокруг своего центра
+        val nx = (item.x + item.w / 2f - nw / 2f).coerceIn(0f, max(0f, pw - nw))
+        val ny = (item.y + item.h / 2f - nh / 2f).coerceIn(0f, max(0f, ph - nh))
+        if (!store.isFree(item.page, nx, ny, nw, nh, item)) {
+            if (!store.makeRoom(item, item.page, nx, ny, nw, nh, pw, ph)) {
                 toast(R.string.no_room)
                 return
             }
         }
         prepareLayoutAnimation()
-        item.col = col
-        item.row = row
-        item.spanX = span
-        item.spanY = span
+        item.scale = scale
+        item.w = nw
+        item.h = nh
+        item.x = nx
+        item.y = ny
         store.save()
         homeAdapter.notifyItemChanged(item.page)
         updateSizeRow()
@@ -2239,6 +2294,100 @@ class MainActivity : Activity() {
         }
         drawer.setBackgroundColor(libraryBgColor())
         updateBlur()
+    }
+
+    // ================= Свободное расположение =================
+
+    /** Размер страницы рабочего стола в dp. */
+    private fun pageSizeDp(): Pair<Float, Float> {
+        val d = resources.displayMetrics.density
+        val w = if (pager.width > 0) pager.width / d else resources.displayMetrics.widthPixels / d
+        val h = if (pager.height > 0) pager.height / d
+        else resources.displayMetrics.heightPixels * 0.55f / d
+        return Pair(w, h)
+    }
+
+    private fun labelBlockDp(): Float =
+        if (config.showLabels) (10f + config.labelSize) * 1.35f + 6f else 0f
+
+    // Рамка иконки вплотную обхватывает значок и подпись, лишних зон нет
+    private fun boxW(scale: Float): Float = max(config.iconSizeDp * scale + 20f, 68f)
+
+    private fun boxH(scale: Float): Float = config.iconSizeDp * scale + labelBlockDp() + 12f
+
+    private fun applyMetrics(item: HomeItem) {
+        if (item.type != ItemType.APP && item.type != ItemType.FOLDER) return
+        item.w = boxW(item.scale)
+        item.h = boxH(item.scale)
+    }
+
+    private fun applyMetricsAll() {
+        for (item in store.items) {
+            if (!item.legacy) applyMetrics(item)
+        }
+    }
+
+    /** Переносит расположение из старой версии (ячейки сетки) в свободные координаты. */
+    private fun migrateLegacyItems() {
+        if (store.items.none { it.legacy }) return
+        val (pw, ph) = pageSizeDp()
+        val cols = config.columns
+        val rows = 5
+        val pad = 12f
+        val cw = (pw - 2 * pad) / cols
+        val ch = (ph - 2 * pad) / rows
+        for (item in store.items) {
+            if (!item.legacy) continue
+            item.legacy = false
+            val cellX = pad + item.lcol * cw
+            val cellY = pad + item.lrow * ch
+            val cellW = cw * item.lsx
+            val cellH = ch * item.lsy
+            if (item.type == ItemType.APP || item.type == ItemType.FOLDER) {
+                item.scale = max(item.lsx, item.lsy).toFloat().coerceIn(1f, 3f)
+                applyMetrics(item)
+                item.x = cellX + (cellW - item.w) / 2f
+                item.y = cellY + (cellH - item.h) / 2f
+            } else {
+                item.x = cellX
+                item.y = cellY
+                item.w = cellW
+                item.h = cellH
+            }
+        }
+        store.fixOverlaps(pw, ph)
+        store.save()
+    }
+
+    /** Кнопка «Упорядочить»: плотно расставляет всё без пустых мест. */
+    private fun arrangeAll() {
+        val (pw, ph) = pageSizeDp()
+        applyMetricsAll()
+        prepareLayoutAnimation()
+        store.arrange(pw, ph)
+        store.save()
+        homeAdapter.notifyDataSetChanged()
+        updateDots(pager.currentItem)
+    }
+
+    /** Пока приложение открывается, рабочий стол позади чуть уходит вглубь, как на iPhone. */
+    private fun applyLaunchDepth(t: Float) {
+        val target = depthView ?: when {
+            folderOpen -> backdropView
+            libraryOpen -> drawer
+            else -> home
+        }.also { depthView = it }
+        if (t <= 0.001f) {
+            target.scaleX = 1f
+            target.scaleY = 1f
+            target.alpha = 1f
+            depthView = null
+            return
+        }
+        val scale = 1f - 0.06f * t
+        target.scaleX = scale
+        target.scaleY = scale
+        target.alpha = 1f - 0.35f * t
     }
 
     // ================= Мелочи =================
